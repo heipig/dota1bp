@@ -247,11 +247,15 @@ test("friend room: create → join → host start → moves → finish → revie
   assert.equal(state.reviewStatus, "idle");
 
   // Host triggers the single review; guest polling receives it; repeat call is cached.
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: hostToken }), env);
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode, analysis: "  好友补充：近卫要拖到 35 分钟后，别和天灾打中期。  " }, token: hostToken }), env);
   assert.equal(r.status, 200, r.text);
   assert.equal(r.json.state.reviewStatus, "ready");
   assert.equal(r.json.state.review.scores.dire.total, 37);
   assert.equal(mock.reviews, 1);
+  assert.equal("humanAnalysis" in r.json.state, false);
+  assert.equal(JSON.stringify(r.json).includes("别和天灾打中期"), false);
+  assert.equal(JSON.parse(await env.BP_KV.get(KEY.room(roomCode))).humanAnalysis, "好友补充：近卫要拖到 35 分钟后，别和天灾打中期。");
+  assert.equal(JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{"))).humanAnalysis, "好友补充：近卫要拖到 35 分钟后，别和天灾打中期。");
   const reviewGeneratedAt = r.json.state.review.generatedAt;
   r = await call(roomHandler, jsonRequest(`/api/room?code=${roomCode}`, { method: "GET", token: guestToken }), env);
   assert.equal(r.status, 200);

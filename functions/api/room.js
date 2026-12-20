@@ -23,6 +23,7 @@ import { createSeats, makeSeat, otherSide, sideForPlayerToken } from "../_lib/pl
 import { KEY, bumpRateLimit, getJson, intEnv, putJson, roomTtlSeconds } from "../_lib/store.js";
 import { isReviewInFlight, runReview } from "../_lib/review-service.js";
 import { addQuotaCredits, billingMode, chargeQuota, ensureQuota, pricing } from "../_lib/billing.js";
+import { hasAnalysisField, normalizeHumanAnalysis } from "../_lib/human-analysis.js";
 
 function publicFor(state, side) {
   return toPublicState(state, { side, isHost: state.hostSide === side });
@@ -205,6 +206,9 @@ export const onRequest = guarded(async ({ request, env }) => {
     if (isReviewInFlight(state, Date.now(), env)) {
       return ok({ state: publicFor(state, side), serverNow: Date.now() });
     }
+    const reviewState = hasAnalysisField(body)
+      ? { ...state, humanAnalysis: normalizeHumanAnalysis(body.analysis) }
+      : state;
 
     let charged = 0;
     let payer = null;
@@ -231,7 +235,7 @@ export const onRequest = guarded(async ({ request, env }) => {
 
     const saved = await runReview({
       env,
-      state,
+      state: reviewState,
       now: Date.now(),
       save: (next) => saveRoom(env, next),
     });

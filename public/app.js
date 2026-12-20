@@ -143,6 +143,8 @@ function emptyGame() {
   return { mode: null, state: null, id: null, token: null, roomCode: null, side: null, isHost: false, clockOffset: 0 };
 }
 
+const ANALYSIS_MAX_CHARS = 600;
+
 const ui = {
   screen: "boot",
   busy: null,
@@ -161,6 +163,9 @@ const ui = {
   redeemError: "",
   redeemInput: "",
   reviewNotice: "",
+  analysisPromptedKey: null,
+  analysisDraft: "",
+  analysisError: "",
   billing: { mode: "free", credits: 0, totalSpent: 0, totalRedeemed: 0, pricing: null },
 };
 
@@ -382,6 +387,31 @@ function renderModal() {
   document.documentElement.classList.toggle("modal-open", Boolean(modal));
   if (!modal) {
     MODAL_ROOT.innerHTML = "";
+    return;
+  }
+  if (modal.type === "analysis") {
+    const value = ui.analysisDraft || "";
+    const count = Array.from(value).length;
+    const roomHint = game.mode === "friend"
+      ? "好友房：任一方提交后会立即开始 AI 复盘，并以这份补充作为参考。"
+      : "提交后会立刻开始生成终局复盘。";
+    MODAL_ROOT.innerHTML = `<div class="modal-backdrop" id="modal-backdrop">
+      <div class="modal-sheet analysis-sheet" role="dialog" aria-modal="true" aria-labelledby="analysis-title">
+        <div class="modal-head">
+          <div><div class="eyebrow">HUMAN INSIGHT · OPTIONAL</div><h3 class="modal-title" id="analysis-title">复盘前，说说你的看法</h3></div>
+          <button type="button" class="icon-btn" data-action="close-modal" aria-label="稍后再说">${icon("close")}</button>
+        </div>
+        <p class="analysis-copy">AI 没真正打过 Dota，有些细节它想不到。把你看到的对线、团战、胜负手或担心的地方写下来，会一起交给 AI 教练参考。选填，最多 ${ANALYSIS_MAX_CHARS} 字。</p>
+        <textarea class="analysis-input" id="analysis-input" data-analysis-input maxlength="${ANALYSIS_MAX_CHARS}" placeholder="例如：近卫对线更强，天灾中期抱团更猛；近卫必须拖到 35 分钟后，关键看剑圣第一波大招……" aria-label="个人分析，选填">${esc(value)}</textarea>
+        <div class="analysis-meta"><span>${roomHint}</span><span class="analysis-counter" data-analysis-count>${count} / ${ANALYSIS_MAX_CHARS}</span></div>
+        ${ui.analysisError ? `<p class="form-error" role="alert">${esc(ui.analysisError)}</p>` : ""}
+        <div class="analysis-actions">
+          <button type="button" class="btn btn-ghost" data-action="analysis-skip">跳过，直接复盘</button>
+          <button type="button" class="btn btn-primary" data-action="analysis-submit">${icon("sparkles")} 带上分析，开始复盘</button>
+        </div>
+        <p class="modal-tip">补充会发送给 AI 模型作参考，不会原样展示在页面上；请勿填写敏感个人信息。</p>
+      </div>
+    </div>`;
     return;
   }
   if (modal.type === "card") {
@@ -987,6 +1017,17 @@ function reportEndActionsHtml() {
   </div>`;
 }
 
+function analysisWaitHtml() {
+  return `<section class="panel review-loading analysis-wait">
+    <div class="coach-orb"><span class="coach-ring"></span>${icon("sparkles", "icon-lg")}</div>
+    <div class="eyebrow">ONE MORE THING · OPTIONAL</div>
+    <h2 class="loading-title">复盘前，补充你的看法</h2>
+    <p class="loading-copy">AI 没真正打过 Dota，你看到的对线、团战和临场细节可能比它更准。选填，最多 ${ANALYSIS_MAX_CHARS} 字；不填也能直接复盘。</p>
+    <button type="button" class="btn btn-primary btn-block analysis-open-btn" data-action="open-analysis-modal">${icon("sparkles")} 填写分析并开始 AI 复盘</button>
+    <button type="button" class="text-btn" data-action="analysis-skip">跳过，直接复盘</button>
+  </section>`;
+}
+
 function reviewLoadingHtml(state) {
   return `<section class="panel review-loading">
     <div class="coach-orb"><span class="coach-ring"></span>${icon("sparkles", "icon-lg")}</div>
@@ -1019,6 +1060,7 @@ function screenReport() {
     <p class="report-copy">${esc(modeLabel(s))} · ${esc(timingLabel(s))}${s.code ? ` · 房间 ${esc(s.code)}` : ""}${s.finishedAt ? ` · ${esc(formatDateTime(s.finishedAt))}` : ""}</p>
   </div>`;
 
+  const reviewBusy = s.reviewStatus === "pending" || net.reviewInFlight;
   const reviewHtml = review
     ? `${winrateVerdictHtml(review)}${coachQuoteHtml(review)}
        <section class="report-section">
@@ -1033,7 +1075,9 @@ function screenReport() {
       ? reviewErrorHtml(s)
       : ui.reviewNotice
         ? reviewErrorHtml(s)
-        : reviewLoadingHtml(s);
+        : reviewBusy
+          ? reviewLoadingHtml(s)
+          : analysisWaitHtml();
 
   const dock = review
     ? `<div class="report-dock">
@@ -1166,16 +1210,19 @@ function heartbeat() {
     state.reviewStatus === "idle" &&
     !net.reviewBlocked &&
     !net.reviewInFlight &&
-    now >= net.lastReviewAttempt
+    !ui.reviewNotice &&
+    !ui.modal
   ) {
-    let canAutoRequest = true;
-    if (billingIsPaid() && game.mode === "friend" && !game.isHost) {
-      // In paid mode a guest only auto-requests when they can cover the fallback review price;
-      // otherwise the host (preferred payer) or an explicit retry after redeeming drives it.
-      const price = ui.billing.pricing?.roomReview ?? 1;
-      canAutoRequest = (ui.billing.credits ?? 0) >= price;
+    // The review is no longer fired automatically the instant the last Pick lands.
+    // Prompt once for optional human insight; the player then starts (or skips) the review.
+    const key = `${game.mode}:${game.id}:${state.finishedAt || ""}`;
+    if (ui.analysisPromptedKey !== key) {
+      ui.analysisPromptedKey = key;
+      ui.analysisDraft = "";
+      ui.analysisError = "";
+      ui.modal = { type: "analysis" };
+      renderModal();
     }
-    if (canAutoRequest) triggerReview();
   }
 }
 
@@ -1202,6 +1249,9 @@ function adoptGame({ mode, state, token, serverNow }) {
   ui.busy = null;
   ui.cardBusy = false;
   ui.reviewNotice = "";
+  ui.analysisPromptedKey = null;
+  ui.analysisDraft = "";
+  ui.analysisError = "";
   ui.modal = null;
   if (mode === "ai") {
     saveAiSession({ gameId: state.id, token, side: state.you?.side || null });
@@ -1230,6 +1280,10 @@ function applyPayload(payload, { preserveScroll = true } = {}) {
     ui.pendingMove = null;
   }
   if (next.reviewStatus === "ready") ui.reviewNotice = "";
+  if (ui.modal?.type === "analysis" && (next.status !== "finished" || next.reviewStatus !== "idle" || next.review)) {
+    // The other player started the review (or it became unavailable): stop asking for notes.
+    ui.modal = null;
+  }
 
   const versionChanged = !prev || prev.version !== next.version;
   if (versionChanged) {
@@ -1279,6 +1333,9 @@ function handleLostGame(message) {
   ui.moveSending = false;
   ui.cardBusy = false;
   ui.reviewNotice = "";
+  ui.analysisPromptedKey = null;
+  ui.analysisDraft = "";
+  ui.analysisError = "";
   ui.modal = null;
   ui.screen = "home";
   clearRoomUrl();
@@ -1370,23 +1427,28 @@ async function triggerAiTurn() {
   }
 }
 
-async function triggerReview() {
+async function triggerReview({ analysis = undefined } = {}) {
   if (net.reviewInFlight || !game.state || game.state.status !== "finished") return;
   const gen = generation;
-  const stateAtStart = game.state;
   net.reviewInFlight = true;
   net.lastReviewAttempt = Date.now();
   try {
+    const reviewBody = game.mode === "ai"
+      ? { action: "review", gameId: game.id }
+      : { action: "review", code: game.roomCode };
+    if (typeof analysis === "string") {
+      reviewBody.analysis = Array.from(analysis).slice(0, ANALYSIS_MAX_CHARS).join("");
+    }
     const payload = game.mode === "ai"
       ? await apiRequest("/api/bp", {
           method: "POST",
-          body: { action: "review", gameId: game.id },
+          body: reviewBody,
           playerToken: game.token,
           timeoutMs: 60000,
         })
       : await apiRequest("/api/room", {
           method: "POST",
-          body: { action: "review", code: game.roomCode },
+          body: reviewBody,
           playerToken: game.token,
           timeoutMs: 60000,
         });
@@ -1408,16 +1470,16 @@ async function triggerReview() {
     } else if (error.code === "GAME_NOT_FOUND" || error.code === "ROOM_NOT_FOUND" || error.status === 404 || error.status === 403) {
       handleLostGame("对局或房间已过期");
     } else if (error.code === "NETWORK" || error.code === "TIMEOUT" || error.status === 408 || error.status === 0) {
-      net.reviewNetworkRetries += 1;
-      if (net.reviewNetworkRetries >= 3) {
-        net.reviewBlocked = true;
-        ui.reviewNotice = "AI 复盘请求没有成功，请检查网络后重试";
-        renderPreserve();
-      } else {
-        net.lastReviewAttempt = Date.now() + 1800 * net.reviewNetworkRetries;
-        showToastOnce("review-net", "复盘请求中断，正在重试…", "error", 3000);
-        if (game.mode === "ai") void refreshAiState({ silent: true });
-      }
+      net.reviewBlocked = true;
+      ui.reviewNotice = "AI 复盘请求没有成功，请检查网络后重试";
+      renderPreserve();
+      if (game.mode === "ai") void refreshAiState({ silent: true });
+    } else if (error.code === "INVALID_ANALYSIS" || error.code === "ANALYSIS_TOO_LONG") {
+      net.reviewBlocked = true;
+      ui.analysisError = error.message || "个人分析未通过校验";
+      ui.modal = { type: "analysis" };
+      renderModal();
+      renderPreserve();
     } else {
       net.reviewBlocked = true;
       ui.reviewNotice = error.message || "AI 复盘请求失败，请重试";
@@ -1798,13 +1860,39 @@ function playAgain() {
   }
 }
 
+function openAnalysisModal() {
+  const s = game.state;
+  if (!s || s.status !== "finished" || s.reviewStatus !== "idle" || net.reviewInFlight) return;
+  ui.analysisError = "";
+  ui.modal = { type: "analysis" };
+  renderModal();
+}
+
+function submitAnalysisAndReview(rawText) {
+  const s = game.state;
+  if (!s || s.status !== "finished" || s.reviewStatus !== "idle" || net.reviewInFlight) return;
+  const text = Array.from(String(rawText ?? "")).slice(0, ANALYSIS_MAX_CHARS).join("");
+  ui.analysisDraft = text;
+  ui.analysisError = "";
+  ui.reviewNotice = "";
+  ui.modal = null;
+  net.reviewBlocked = false;
+  net.reviewNetworkRetries = 0;
+  net.lastReviewAttempt = 0;
+  renderModal();
+  triggerReview({ analysis: text });
+  renderPreserve();
+}
+
 function retryReview() {
   ui.reviewNotice = "";
   net.reviewBlocked = false;
   net.reviewNetworkRetries = 0;
   net.lastReviewAttempt = 0;
   net.lastPollAt = 0;
-  triggerReview();
+  // Reuse the locally kept draft so a retry after a network/402 failure still carries the player's insight.
+  // If the page was reloaded, the notes already stored server-side are kept when this field is omitted.
+  triggerReview({ analysis: ui.analysisDraft ? ui.analysisDraft : undefined });
   renderPreserve();
 }
 
@@ -1946,6 +2034,17 @@ async function handleAction(action, el, event) {
     case "retry-review":
       retryReview();
       break;
+    case "open-analysis-modal":
+      openAnalysisModal();
+      break;
+    case "analysis-submit": {
+      const input = document.getElementById("analysis-input");
+      submitAnalysisAndReview(input ? input.value : ui.analysisDraft);
+      break;
+    }
+    case "analysis-skip":
+      submitAnalysisAndReview("");
+      break;
     case "play-again":
       playAgain();
       break;
@@ -2024,6 +2123,14 @@ function bindGlobalEvents() {
 
   document.addEventListener("input", (event) => {
     const target = event.target;
+    if (target instanceof HTMLTextAreaElement) {
+      if (target.matches("[data-analysis-input]")) {
+        ui.analysisDraft = target.value;
+        const counter = document.querySelector("[data-analysis-count]");
+        if (counter) counter.textContent = `${Array.from(target.value).length} / ${ANALYSIS_MAX_CHARS}`;
+      }
+      return;
+    }
     if (!(target instanceof HTMLInputElement)) return;
     if (target.matches("[data-join-code]")) {
       const normalized = normalizeJoinInput(target.value);

@@ -137,6 +137,9 @@ export function createDraftState({
     review: null,
     reviewError: null,
     reviewStartedAt: null,
+    // Optional private notes supplied by a player right before the AI review.
+    // Internal only: toPublicState() strips this field.
+    humanAnalysis: null,
   };
 
   if (mode === "ai" && state.timed && isTimedStep(state)) state.turnDeadline = now + state.turnMs;
@@ -295,7 +298,7 @@ export function hasActionId(state, actionId) {
 
 /** Serialise a draft for a player without leaking seat token hashes or owner device ids. */
 export function toPublicState(state, { side = null, isHost = false } = {}) {
-  const { seats, ownerUid, ...rest } = state;
+  const { seats, ownerUid, humanAnalysis, ...rest } = state;
   return {
     ...rest,
     steps: BP_STEPS,

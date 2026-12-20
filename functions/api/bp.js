@@ -17,6 +17,7 @@ import { playerTokenFromRequest, randomToken, getDeviceUid } from "../_lib/secur
 import { billingMode, chargeQuota, pricing } from "../_lib/billing.js";
 import { KEY, gameTtlSeconds, getJson, putJson } from "../_lib/store.js";
 import { runReview } from "../_lib/review-service.js";
+import { hasAnalysisField, normalizeHumanAnalysis } from "../_lib/human-analysis.js";
 
 function publicFor(state, side) {
   return toPublicState(state, { side, isHost: true });
@@ -190,7 +191,12 @@ export const onRequest = guarded(async ({ request, env }) => {
 
   if (action === "review") {
     if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能复盘");
-    const saved = await runReview({ env, state, now: Date.now(), save: (next) => saveGame(env, next) });
+    // The optional analysis is stored in the private draft document and carried into the model prompt.
+    // Omitting the field keeps any previously stored analysis (so a retry after a model error reuses it).
+    const reviewState = hasAnalysisField(body)
+      ? { ...state, humanAnalysis: normalizeHumanAnalysis(body.analysis) }
+      : state;
+    const saved = await runReview({ env, state: reviewState, now: Date.now(), save: (next) => saveGame(env, next) });
     return ok({ state: publicFor(saved, side), serverNow: Date.now() });
   }
 

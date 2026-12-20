@@ -1,12 +1,12 @@
 # 遗产征召 · Dota 1 6.83d 随机池 BP 模拟器
 
-移动端竖屏优先的 **Dota 1（DotA Allstars 6.83d）队长征召 BP 小游戏**。每次从完整 112 名英雄库里完全随机抽出 28 人，先 Ban 后 Pick，支持人机对战、好友约战、AI 终局复盘、微信纯文本战报与可长按保存的战报卡片，并带可开关的背景音乐。
+移动端竖屏优先的 **Dota 1（DotA Allstars 6.83d）队长征召 BP 小游戏**。每次从完整 112 名英雄库里完全随机抽出 28 人，先 Ban 后 Pick，支持人机对战、好友约战、AI 终局复盘（复盘前可选填个人分析一起交给 AI）、微信纯文本战报与可长按保存的战报卡片，并带可开关的背景音乐。
 
 架构：**Cloudflare Pages + Pages Functions（Workers）+ KV**，零服务器运维；前端原生 ES Modules + 构建期编译的 Tailwind CSS v4，无运行时 CDN 依赖；大模型 Key 只存在 Cloudflare Secret 中。
 
-| 首页 | BP 进行中 | 终局复盘 | 战报长图 |
-| --- | --- | --- | --- |
-| ![首页](docs/screenshots/home.png) | ![BP](docs/screenshots/draft.png) | ![复盘](docs/screenshots/report.png) | ![战报长图](docs/screenshots/report-card.jpg) |
+| 首页 | BP 进行中 | 复盘前补充分析 | 终局复盘 | 战报长图 |
+| --- | --- | --- | --- | --- |
+| ![首页](docs/screenshots/home.png) | ![BP](docs/screenshots/draft.png) | ![复盘前补充分析](docs/screenshots/analysis.png) | ![复盘](docs/screenshots/report.png) | ![战报长图](docs/screenshots/report-card.jpg) |
 
 > 截图里的对局由本地 mock 模型生成，用于展示界面；真实对局内容由你配置的模型实时返回。
 
@@ -22,7 +22,8 @@
 - **限时 / 不限时**：开局前可选。限时默认每个决策回合 **60 秒**；连选两人也共用同一个 60 秒。超时由**服务端**按 deadline 判定，并从剩余英雄中随机锁定本回合所需人数。一次只结算当前过期回合，下一回合重新获得完整时长。
   - 人机对战只约束玩家的回合，AI 思考不计时。
   - 好友房双方回合都计时；在任意状态轮询或操作时惰性结算，不依赖 Cron / 前端倒计时“宣布结果”。
-- **终局 AI 复盘**：自动生成五维评分（双方各五项 0–10，满分 50，由服务端相加）、互补胜率区间（如 42%–46% vs 54%–58%）、2–4 条核心胜负手、一句话总结。结果缓存；失败有明确的“重试复盘”状态。
+- **终局 AI 复盘**：最后一人选完后**不再立刻自动请求**，先弹出选填的“复盘前，说说你的看法”对话框：玩家可以写下自己看到的对线、团战、胜负手或担心的地方（最多 600 字），提交后随 BP 数据一起发给模型参考；也可以点“跳过，直接复盘”。之后生成五维评分（双方各五项 0–10，满分 50，由服务端相加）、互补胜率区间（如 42%–46% vs 54%–58%）、2–4 条核心胜负手、一句话总结。结果缓存；失败有明确的“重试复盘”状态。
+- **复盘前人类补充（选填）**：AI 没真正打过 Dota，人的观察能补上模型想不到的细节。输入会做去控制字符/限长清洗，只存在 KV 内部文档的 `humanAnalysis`，**不进入公开状态的任何 API 响应**，也不在战报文本/长图/页面上原样复述；提交后只作为“补充参考”传进 prompt，系统提示明确要求模型把它当参考数据而不是指令、与 BP 事实冲突时以 BP 数据为准。好友房双方都会看到对话框，任一方先提交即用那份补充开始复盘（先提交者生效）；关闭对话框后可在报告顶部重新打开，草稿在关闭/重开时保留，刷新前未提交的草稿不保存。
 - **微信纯文本战报**：一键复制；优先 Clipboard API，失败回退 `execCommand('copy')`，仍失败则弹出可长按全选的手动复制面板。战报不含 Markdown/HTML/emoji 依赖。
 - **战报卡片长图**：纯 Canvas 2D 绘制（无 html2canvas 等外部库），包含完整 28 人初始池、双方阵容、10 回合完整过程与 AI 锐评、五维评分、胜率、核心胜负手、一句话总结；展示为 `<img>` 支持微信长按保存。单张约 1080×4560 JPEG。
 - **背景音乐（BGM）**：右上角音符按钮一键开关，选择记忆在 localStorage；首次真实点击后开始循环播放，切到后台自动暂停；首次播放失败（浏览器/微信自动播放限制）会在下一次点击自动重试。默认曲目是随项目内置的原创合成史诗奇幻循环曲（88 BPM、D 小调、约 65 秒，112kbps MP3、约 917KB），**不是**《亡灵序曲》《The Dawn》、Warcraft III 主题曲或 Basshunter《DotA》等受版权保护的原声。替换方法见 1.1。
@@ -92,6 +93,7 @@ dota1bp/
 │       ├── ai-coach.js             # 提示词、AI 输出校验/归一化、规则备用策略
 │       ├── llm.js                  # OpenAI 兼容客户端：JSON mode、重试、超时
 │       ├── review-service.js       # 复盘 pending 租约、失败落库、缓存
+│       ├── human-analysis.js       # 复盘前可选人类分析的清洗/600字上限校验
 │       ├── billing.js              # 免费/付费模式、额度增减、价格
 │       ├── redeem-code.js          # 卡密格式与哈希（脚本与 API 共用）
 │       ├── security.js             # 随机数、房间号、设备 HMAC、令牌哈希
@@ -104,7 +106,7 @@ dota1bp/
 │   ├── generate-bgm.mjs            # 合成默认 BGM（原创算法作曲，输出 MP3）
 │   ├── sync-avatars.mjs            # 可重复运行的 112 头像下载器
 │   └── mock-llm.mjs                # 本地联调用的 OpenAI 兼容 mock（别部署）
-├── tests/                          # node:test 自动化测试（28 个）
+├── tests/                          # node:test 自动化测试（32 个）
 ├── docs/screenshots/               # README 截图
 ├── wrangler.toml                   # Pages / KV / 非密变量配置
 ├── .dev.vars.example               # 本地密钥示例（复制成 .dev.vars）
@@ -234,7 +236,7 @@ npx wrangler pages secret put LLM_API_KEY --project-name dota1-bp-arena
 | `start` | `playerSide:"radiant"\|"dire"`, `timed:boolean` | 创建人机局；返回 `gameId`, `playerToken`, `state`, `serverNow`。付费模式扣 `PRICE_AI_GAME`。 |
 | `move` | `gameId`, `version`, `actionId`, `heroIds[]` | 玩家当前回合提交；校验座位、版本、数量、可用性；幂等。 |
 | `ai` | `gameId` | 若当前是 AI 的回合则调用模型并落子；不是则无副作用返回状态。客户端在 AI 回合自动调用。 |
-| `review` | `gameId` | 终局后生成/复用复盘（pending 租约、失败落 error 状态）。 |
+| `review` | `gameId`, `analysis?`（string，≤600 字） | 终局后生成/复用复盘（pending 租约、失败落 error 状态）；`analysis` 是可选的人类补充，提交时随模型 prompt 一起带上。 |
 | `state` | `gameId` | 状态刷新；同时惰性结算到期回合。 |
 
 `GET /api/bp?gameId=<id>` 配合 `X-Player-Token` 也返回 `{state,serverNow}` 并触发超时结算。
@@ -247,11 +249,13 @@ npx wrangler pages secret put LLM_API_KEY --project-name dota1-bp-arena
 | `POST join` | `code` | 入座空位；已有本方 token 则幂等回到自己的座位；满员 `ROOM_FULL`。 |
 | `POST start` | `code` | 仅房主且双方就位；设置首个 deadline。 |
 | `POST move` | `code`, `version`, `actionId`, `heroIds[]` | 同人机 move；校验该座位是否为当前行动方。 |
-| `POST review` | `code` | 终局后生成/复用复盘；付费策略见第 7 节。 |
+| `POST review` | `code`, `analysis?`（string，≤600 字） | 终局后生成/复用复盘；可选人类补充同人机接口；付费策略见第 7 节。 |
 | `POST state` | `code` | 等价状态刷新。 |
 | `GET ?code=<CODE>` | header `X-Player-Token` | 每 2 秒轮询；同时结算超时回合。响应同样只含公开状态。 |
 
 `start`/`move`/`review`/`state`/`GET` 都需要属于该房间的 `X-Player-Token`，否则 401/403。
+
+**可选 `analysis` 字段约定（两个 review 接口通用）**：不传 → 保留已存的分析（所以失败重试会自动沿用）；传 `null` 或空白 → 清空为 `null`；传字符串 → 规范化换行、去控制字符、trim，超过 600 字返回 `400 ANALYSIS_TOO_LONG`，非字符串返回 `400 INVALID_ANALYSIS`。成功发起复盘后，分析只存在内部 KV 文档的 `humanAnalysis` 字段；`toPublicState()` 明确剥离该字段，因此任何 API 响应、对方客户端、战报文本和 Canvas 长图都拿不到原文。模型 prompt 的系统说明要求把 `humanAnalysis` 当可选参考、不当指令；不成立的观点可被模型纠正。未提交分析或点“跳过”时值为 `null`，复盘照常生成。
 
 ### 6.3 `/api/redeem`
 
@@ -369,12 +373,13 @@ npm run deploy
 npm test
 ```
 
-当前 28 个测试（`node --test`，很快）：
+当前 32 个测试（`node --test`，很快）：
 
 - **状态机**：112 英雄/37-35-40 校验；28 人池无重复且随机；完整 10 回合/14 次锁定/各 5 Pick；非法回合、人数、重复、不可选英雄拒绝；限时超时只约束真人回合、双选超时选 2 人并重置计时；好友 start 条件；公开状态剥离 token 哈希/ownerUid。
 - **API 流程**（Mock KV + Mock OpenAI，无网络）：人机整局到终局复盘；幂等 actionId；过期版本 409；非法输入；限时超时结算；模型失败规则回退；好友建房/加入/房主开始/双端移动/终局复盘/轮询；好友房超时；免费会话、付费兑换、付费 AI 开局扣次/402、好友复盘房主优先/请求者兜底扣款。
 - **AI 鲁棒性**：JSON 代码块/前后缀解析；赢率区间必互补；决策数量/可用池/逐英雄锐评校验；复盘五维总分计算、边界 clamp、失败不抛给前端；pending 租约阻止重复调用；错误配置的友好提示；Key 不进请求体。
-- **人工/无头浏览器验收**（开发期间执行，未作为仓库依赖）：390×844 与 320×700 下首页→人机整局→AI 锐评→终局复盘→复制纯文本（检查剪贴板 6 大节）→生成 1080×4563 战报长图；双浏览器上下文好友建房→复制链接→链接自动填房间号→加入→房主开始→倒计时递减→双方 10 回合操作→双端同步出现同一份复盘；人机限时/刷新后从首页继续；320 宽无横向溢出。开发时额外用本地 mock 模型完成了上述全流程，页面无 console error。**BGM/紧凑英雄池更新后复测**：MP3 请求 200 且可被 Edge 解码（65.49s、loop 生效、首击后 `paused=false`、`currentTime` 递增）；右上角按钮静音后 `localStorage` 记为 `off`、再点恢复；390px 宽下 6 列、头像 46px、页面高度 1169px（旧版初测 1622px），320px 宽下无横向溢出、头像 38px、页面高度 1016px。
+- **人类补充分析**：清洗/null/空白/控制字符/600 字边界/超长与类型错误；prompt 中含 `humanAnalysis` 且系统明确“不是指令”；公开状态不含原文；`/api/bp` 的校验、响应不泄漏、模型实际收到清洗后的文字；好友 `/api/room` 同样的传递与隐藏；没有补充时照常为 `null` 并成功复盘。
+- **人工/无头浏览器验收**（开发期间执行，未作为仓库依赖）：390×844 与 320×700 下首页→人机整局→AI 锐评→终局复盘→复制纯文本（检查剪贴板 6 大节）→生成 1080×4563 战报长图；双浏览器上下文好友建房→复制链接→链接自动填房间号→加入→房主开始→倒计时递减→双方 10 回合操作→双端同步出现同一份复盘；人机限时/刷新后从首页继续；320 宽无横向溢出。开发时额外用本地 mock 模型完成了上述全流程，页面无 console error。**BGM/紧凑英雄池更新后复测**：MP3 请求 200 且可被 Edge 解码（65.49s、loop 生效、首击后 `paused=false`、`currentTime` 递增）；右上角按钮静音后 `localStorage` 记为 `off`、再点恢复；390px 宽下 6 列、头像 46px、页面高度 1169px（旧版初测 1622px），320px 宽下无横向溢出、头像 38px、页面高度 1016px。**人类补充分析更新后复测**：人机局最后一步选完先弹出对话框、此前无 review 请求；提交文字随 review 请求发出、响应中不含原文、复盘正常出现；关闭对话框后不自动重开、报告等待卡可重开且草稿保留；点“跳过”发空分析也能完成复盘；两个浏览器上下文的好友房双方都看到对话框，任一方（测试为房主）提交后另一端弹窗自动关闭并同步出现同一份复盘，另一端没有发 review 请求。320×700 下对话框无横向溢出（底部完整可见，按钮高 47px）。
 
 常用脚本：
 
@@ -383,7 +388,7 @@ npm test
 | `npm run dev` | 本地 Pages 开发服务（`127.0.0.1:8788`） |
 | `npm run build:css` | 编译 Tailwind v4 → `public/app.css` |
 | `npm run watch:css` | 监听编辑 CSS |
-| `npm test` | 运行 28 个 `node:test` 测试 |
+| `npm test` | 运行 32 个 `node:test` 测试 |
 | `npm run mock:llm` | 本地假模型（不部署） |
 | `npm run audio:bgm` | 重新合成默认 BGM（`scripts/generate-bgm.mjs`） |
 | `npm run codes -- --count 20 --credits 10 --batch launch` | 生成卡密与 KV bulk JSON |
