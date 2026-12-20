@@ -29,7 +29,7 @@ id = "98bb2ff2be594bc9bd6dd715383d1c17"
 # [[d1_databases]]
 # binding = "BP_DB"
 # database_name = "dota1bp-rooms"
-# database_id = "<YOUR_D1_DATABASE_ID>"
+# database_id = "bbd00d23-0f03-4415-aaa5-8e49a93623a3"
 
 [vars]
 # Free by default: every feature is open and no credits are deducted.
