@@ -1,6 +1,6 @@
 # 遗产征召 · Dota 1 6.83d 随机池 BP 模拟器
 
-移动端竖屏优先的 **Dota 1（DotA Allstars 6.83d）队长征召 BP 小游戏**。每次从完整 112 名英雄库里完全随机抽出 28 人，先 Ban 后 Pick，支持人机对战、好友约战、AI 终局复盘、微信纯文本战报与可长按保存的战报卡片。
+移动端竖屏优先的 **Dota 1（DotA Allstars 6.83d）队长征召 BP 小游戏**。每次从完整 112 名英雄库里完全随机抽出 28 人，先 Ban 后 Pick，支持人机对战、好友约战、AI 终局复盘、微信纯文本战报与可长按保存的战报卡片，并带可开关的背景音乐。
 
 架构：**Cloudflare Pages + Pages Functions（Workers）+ KV**，零服务器运维；前端原生 ES Modules + 构建期编译的 Tailwind CSS v4，无运行时 CDN 依赖；大模型 Key 只存在 Cloudflare Secret 中。
 
@@ -14,7 +14,7 @@
 
 ## 1. 已实现的功能
 
-- **112 名 6.83d 英雄全库**：力量 37 / 敏捷 35 / 智力 40，含中文常用名、英文名、常用简称/别名、主属性、1–5 号位推荐、特点标签、本地头像。清单核对来源见 [83dota 6.83 英雄资料](https://83dota.com/database/heroes/)。
+- **112 名 6.83d 英雄全库**：力量 37 / 敏捷 35 / 智力 40，含中文常用名、英文名、常用简称/别名、主属性、1–5 号位推荐、特点标签、本地头像。清单核对来源见 [83dota 6.83 英雄资料](https://83dota.com/database/heroes/)。手机端英雄池为 **6 列紧凑布局**（390px 宽时头像约 46×46px），名称最多两行，比最初的 4 列大图少约三分之一纵向滚动（390px 宽初版约 1622px 高 → 现在约 1169px）。
 - **28 人完全随机池**：从 112 人中无放回均匀抽样 28 人，不按属性配额，不保证位置覆盖；按实际主属性分组展示，人数动态变化。剩余 14 人未选。
 - **严格 BP 状态机**：4 次 Ban（近卫、天灾、近卫、天灾）+ 1-2-2-2-2-1 共 10 次 Pick，共 10 个决策回合、锁定 14 人。连选 2 人属于同一回合，一次选两位再确认；选择顺序保留。
 - **人机对战**：玩家可选近卫或天灾。AI 每次 Ban/Pick 都由后端调用 OpenAI 兼容大模型并附带一句简短 6.83 锐评；模型异常时自动退化为内置规则选人，并明确标记“AI · 备用策略”，不卡死对局。
@@ -25,9 +25,17 @@
 - **终局 AI 复盘**：自动生成五维评分（双方各五项 0–10，满分 50，由服务端相加）、互补胜率区间（如 42%–46% vs 54%–58%）、2–4 条核心胜负手、一句话总结。结果缓存；失败有明确的“重试复盘”状态。
 - **微信纯文本战报**：一键复制；优先 Clipboard API，失败回退 `execCommand('copy')`，仍失败则弹出可长按全选的手动复制面板。战报不含 Markdown/HTML/emoji 依赖。
 - **战报卡片长图**：纯 Canvas 2D 绘制（无 html2canvas 等外部库），包含完整 28 人初始池、双方阵容、10 回合完整过程与 AI 锐评、五维评分、胜率、核心胜负手、一句话总结；展示为 `<img>` 支持微信长按保存。单张约 1080×4560 JPEG。
+- **背景音乐（BGM）**：右上角音符按钮一键开关，选择记忆在 localStorage；首次真实点击后开始循环播放，切到后台自动暂停；首次播放失败（浏览器/微信自动播放限制）会在下一次点击自动重试。默认曲目是随项目内置的原创合成史诗奇幻循环曲（88 BPM、D 小调、约 65 秒，112kbps MP3、约 917KB），**不是**《亡灵序曲》《The Dawn》、Warcraft III 主题曲或 Basshunter《DotA》等受版权保护的原声。替换方法见 1.1。
 - **全功能默认免费 + 付费接口预留**：默认 `BILLING_MODE=free`，所有功能开放、不扣次。匿名设备会话、额度账本、一次性卡密核销、限流、本地卡密生成脚本、付费闸门已实现并有测试；切换到 `paid` 即可启用，详见第 7 节。
 - **会话恢复**：对局凭证保存在 localStorage；人机房可随时回首页后再继续；好友房刷新/回首页后可从“继续上一局”恢复；分享链接本身不含玩家令牌。
 - **安全与校验**：服务端权威状态、版本校验、`actionId` 幂等重试、座位令牌只存 SHA-256 哈希、限长/限类型字段、同源无 CORS 通配、CSP 等安全响应头；模型返回的文本在页面中全部按纯文本转义，不会当 HTML 执行。
+
+### 1.1 背景音乐与替换
+
+- 默认曲目：[`public/audio/legacy-draft-theme.mp3`](public/audio/legacy-draft-theme.mp3)，由 [`scripts/generate-bgm.mjs`](scripts/generate-bgm.mjs) 用纯算法合成（pad/合唱、竖琴式琶音、低音、圆号主旋律与鼓）。可在本地重新生成：`npm run audio:bgm`（需要 devDependency `@breezystack/lamejs`）。
+- 播放：页面首次 `pointerdown/click/touchend/keydown` 等真实用户操作时尝试 `audio.play()`（微信里另尝试 `WeixinJSBridgeReady`）；静音选择记录在 `localStorage["legacy-draft.bgm.v1"]`（`on`/`off`）。`loop=true`、音量 0.4。
+- **想换成真正的 Dota 1 经典曲目**：需要你自行确认拥有该录音的复制/公开传播授权。做法是把授权音频命名为 **`legacy-draft-theme.mp3`**，覆盖 `public/audio/legacy-draft-theme.mp3`，提交推送即可，不用改任何代码。建议 60–120 秒、128–192kbps 以内的 MP3。如果你没有授权，保留默认原创曲最稳妥；不要从视频网站/网盘随意下载原声放进公开仓库。
+- 若使用不同文件名或想微调循环音量，改 `public/app.js` 里的 `BGM_SRC`（默认 `/audio/legacy-draft-theme.mp3`）和 `getBgmAudio()` 的 `audio.volume = 0.4`。
 
 ---
 
@@ -70,6 +78,7 @@ dota1bp/
 │   │   ├── report-text.js          # 微信纯文本战报生成
 │   │   └── report-card.js          # 纯 Canvas 战报长图
 │   ├── assets/heroes/*.jpg         # 112 张本地头像（100×100，约 641 KB）
+│   ├── audio/legacy-draft-theme.mp3 # 默认原创合成 BGM（约 65 秒循环，约 917 KB）
 │   ├── favicon.svg
 │   ├── _headers                    # CSP / 安全头 / 静态缓存
 │   └── _routes.json                # 只有 /api/* 进入 Functions
@@ -92,6 +101,7 @@ dota1bp/
 ├── src/input.css                   # Tailwind 源 CSS（自定义设计层）
 ├── scripts/
 │   ├── generate-codes.mjs          # 本地生成卡密 + KV bulk import JSON
+│   ├── generate-bgm.mjs            # 合成默认 BGM（原创算法作曲，输出 MP3）
 │   ├── sync-avatars.mjs            # 可重复运行的 112 头像下载器
 │   └── mock-llm.mjs                # 本地联调用的 OpenAI 兼容 mock（别部署）
 ├── tests/                          # node:test 自动化测试（28 个）
@@ -364,7 +374,7 @@ npm test
 - **状态机**：112 英雄/37-35-40 校验；28 人池无重复且随机；完整 10 回合/14 次锁定/各 5 Pick；非法回合、人数、重复、不可选英雄拒绝；限时超时只约束真人回合、双选超时选 2 人并重置计时；好友 start 条件；公开状态剥离 token 哈希/ownerUid。
 - **API 流程**（Mock KV + Mock OpenAI，无网络）：人机整局到终局复盘；幂等 actionId；过期版本 409；非法输入；限时超时结算；模型失败规则回退；好友建房/加入/房主开始/双端移动/终局复盘/轮询；好友房超时；免费会话、付费兑换、付费 AI 开局扣次/402、好友复盘房主优先/请求者兜底扣款。
 - **AI 鲁棒性**：JSON 代码块/前后缀解析；赢率区间必互补；决策数量/可用池/逐英雄锐评校验；复盘五维总分计算、边界 clamp、失败不抛给前端；pending 租约阻止重复调用；错误配置的友好提示；Key 不进请求体。
-- **人工/无头浏览器验收**（开发期间执行，未作为仓库依赖）：390×844 与 320×700 下首页→人机整局→AI 锐评→终局复盘→复制纯文本（检查剪贴板 6 大节）→生成 1080×4563 战报长图；双浏览器上下文好友建房→复制链接→链接自动填房间号→加入→房主开始→倒计时递减→双方 10 回合操作→双端同步出现同一份复盘；人机限时/刷新后从首页继续；320 宽无横向溢出。开发时额外用本地 mock 模型完成了上述全流程，页面无 console error。
+- **人工/无头浏览器验收**（开发期间执行，未作为仓库依赖）：390×844 与 320×700 下首页→人机整局→AI 锐评→终局复盘→复制纯文本（检查剪贴板 6 大节）→生成 1080×4563 战报长图；双浏览器上下文好友建房→复制链接→链接自动填房间号→加入→房主开始→倒计时递减→双方 10 回合操作→双端同步出现同一份复盘；人机限时/刷新后从首页继续；320 宽无横向溢出。开发时额外用本地 mock 模型完成了上述全流程，页面无 console error。**BGM/紧凑英雄池更新后复测**：MP3 请求 200 且可被 Edge 解码（65.49s、loop 生效、首击后 `paused=false`、`currentTime` 递增）；右上角按钮静音后 `localStorage` 记为 `off`、再点恢复；390px 宽下 6 列、头像 46px、页面高度 1169px（旧版初测 1622px），320px 宽下无横向溢出、头像 38px、页面高度 1016px。
 
 常用脚本：
 
@@ -375,6 +385,7 @@ npm test
 | `npm run watch:css` | 监听编辑 CSS |
 | `npm test` | 运行 28 个 `node:test` 测试 |
 | `npm run mock:llm` | 本地假模型（不部署） |
+| `npm run audio:bgm` | 重新合成默认 BGM（`scripts/generate-bgm.mjs`） |
 | `npm run codes -- --count 20 --credits 10 --batch launch` | 生成卡密与 KV bulk JSON |
 | `npm run sync:avatars` | 重新下载/补齐 112 张头像；`-- --force` 强制重下 |
 | `npm run deploy` | 构建 CSS 并部署到 Pages 项目 `dota1-bp-arena` |

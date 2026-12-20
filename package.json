@@ -11,10 +11,12 @@
     "deploy": "npm run build:css && wrangler pages deploy public --project-name dota1-bp-arena",
     "test": "node --test tests/*.test.mjs",
     "mock:llm": "node scripts/mock-llm.mjs",
+    "audio:bgm": "node scripts/generate-bgm.mjs",
     "sync:avatars": "node scripts/sync-avatars.mjs",
     "codes": "node scripts/generate-codes.mjs"
   },
   "devDependencies": {
+    "@breezystack/lamejs": "^1.2.7",
     "@tailwindcss/cli": "^4.3.5",
     "tailwindcss": "^4.3.5",
     "wrangler": "^4.176.0"
