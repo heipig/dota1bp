@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#070b13">
+  <meta name="color-scheme" content="dark">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="description" content="Dota 1 6.83d 随机池 BP 模拟器：28 人完全随机英雄池，人机对战、好友约战、AI 终局复盘。">
+  <meta property="og:title" content="遗产征召 · Dota 1 6.83d 随机池 BP 模拟器">
+  <meta property="og:description" content="112 名英雄里随机抽 28 人，来一局 6.83 的队长征召。">
+  <title>遗产征召 · Dota 1 6.83d 随机池 BP 模拟器</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <div class="screen boot-screen">
+      <div class="boot-mark">
+        <svg viewBox="0 0 80 80" width="70" height="70" aria-hidden="true"><path d="M40 4l28 11v21c0 17-11.5 29-28 36C23.5 65 12 53 12 36V15L40 4z" fill="#101b2e" stroke="#f2c66d" stroke-width="2"/><text x="40" y="48" text-anchor="middle" font-family="Arial, sans-serif" font-size="25" font-weight="900" fill="#f2c66d">BP</text></svg>
+      </div>
+      <div class="boot-title">遗产征召</div>
+      <div class="boot-sub">正在展开 6.83d 的征召桌…</div>
+      <div class="boot-bar"><span></span></div>
+    </div>
+  </div>
+  <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="true"></div>
+  <div id="modal-root"></div>
+  <noscript>
+    <div class="noscript-card">需要启用 JavaScript 才能进行 BP 对局，请在微信中允许 JavaScript 后刷新页面。</div>
+  </noscript>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

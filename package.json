@@ -1,0 +1,22 @@
+{
+  "name": "dota1-bp-arena",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dota 1 6.83d · 28-hero full-random Captain's Draft BP simulator on Cloudflare Pages Functions + KV",
+  "scripts": {
+    "build:css": "tailwindcss -i ./src/input.css -o ./public/app.css --minify",
+    "watch:css": "tailwindcss -i ./src/input.css -o ./public/app.css --watch",
+    "dev": "wrangler pages dev --port 8788 --ip 127.0.0.1",
+    "deploy": "npm run build:css && wrangler pages deploy public --project-name dota1-bp-arena",
+    "test": "node --test tests/*.test.mjs",
+    "mock:llm": "node scripts/mock-llm.mjs",
+    "sync:avatars": "node scripts/sync-avatars.mjs",
+    "codes": "node scripts/generate-codes.mjs"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "tailwindcss": "^4.3.5",
+    "wrangler": "^4.176.0"
+  }
+}

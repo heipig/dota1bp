@@ -1,0 +1,45 @@
+# Cloudflare Pages project configuration (Pages Functions deploy as Workers automatically).
+# When this file exists, Pages treats it as the source of truth for bindings/vars.
+# BEGINNER DEPLOYMENT (dashboard only):
+#   1. Cloudflare Dashboard -> Storage & Databases -> KV -> Create a namespace named BP_KV.
+#   2. Copy its Namespace ID and replace BOTH placeholder ids below (production + preview).
+#   3. Commit + push to GitHub, connect the repo to Cloudflare Pages, set the secrets
+#      SESSION_SECRET and LLM_API_KEY in Pages -> Settings -> Variables and Secrets.
+# See docs/DEPLOY-BEGINNER.md (Chinese, step-by-step) or README.md section 8.
+# CLI alternative: npm run deploy after `npx wrangler login`.
+name = "dota1-bp-arena"
+compatibility_date = "2026-12-01"
+pages_build_output_dir = "public"
+
+[[kv_namespaces]]
+binding = "BP_KV"
+# Replace this zero id with your real KV Namespace ID before connecting GitHub.
+id = "98bb2ff2be594bc9bd6dd715383d1c17"
+
+# Preview deployments (non-main branches) use the same namespace in this beginner setup.
+# To isolate preview data later, create a second namespace and put its id here instead.
+[[env.preview.kv_namespaces]]
+binding = "BP_KV"
+id = "98bb2ff2be594bc9bd6dd715383d1c17"
+
+[vars]
+# Free by default: every feature is open and no credits are deducted.
+# Flip to "paid" later to enforce credits/redeem codes (see README).
+BILLING_MODE = "free"
+FREE_SIGNUP_CREDITS = "2"
+PRICE_AI_GAME = "1"
+PRICE_ROOM_REVIEW = "1"
+
+# OpenAI-compatible LLM endpoint. DeepSeek is the default example; change freely.
+# LLM_API_KEY is a secret, NOT a var: set it with `wrangler pages secret put LLM_API_KEY`.
+LLM_BASE_URL = "https://api.deepseek.com/v1"
+LLM_MODEL = "deepseek-chat"
+LLM_JSON_MODE = "json_object"
+LLM_TIMEOUT_MS = "16000"
+LLM_ATTEMPTS = "2"
+
+ROOM_TTL_SECONDS = "86400"
+GAME_TTL_SECONDS = "86400"
+REVIEW_LEASE_MS = "90000"
+ROOM_CREATE_RATE_LIMIT = "30"
+REDEEM_RATE_LIMIT = "8"

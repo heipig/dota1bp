@@ -1,0 +1,18 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+scripts/out/
+.artifacts/
+release/
+*.log
+.DS_Store
+Thumbs.db
+
+# Personal reference notes that are not part of this project.
+/避坑清单.md
+/部署指南.md
