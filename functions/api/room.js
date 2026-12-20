@@ -24,6 +24,7 @@ import { KEY, bumpRateLimit, getJson, intEnv, putJson, roomTtlSeconds } from "..
 import { isReviewInFlight, runReview } from "../_lib/review-service.js";
 import { addQuotaCredits, billingMode, chargeQuota, ensureQuota, pricing } from "../_lib/billing.js";
 import { hasAnalysisField, normalizeHumanAnalysis } from "../_lib/human-analysis.js";
+import { isAnalysisComplete, normalizeAnalysisBySide } from "../_lib/analysis-state.js";
 
 function publicFor(state, side) {
   return toPublicState(state, { side, isHost: state.hostSide === side });
@@ -47,6 +48,50 @@ async function loadRoom(env, codeInput) {
 async function saveRoom(env, state, now = Date.now()) {
   const saved = { ...state, updatedAt: now };
   await putJson(env, KEY.room(state.code), saved, { ttlSeconds: roomTtlSeconds(env) });
+  return saved;
+}
+
+async function startRoomReview({ env, request, state, now = Date.now() }) {
+  if (state.reviewStatus === "ready" && state.review) return state;
+  if (isReviewInFlight(state, now, env)) return state;
+
+  let charged = 0;
+  let payer = null;
+  if (billingMode(env) === "paid") {
+    const price = pricing(env).roomReview;
+    if (price > 0) {
+      const requesterUid = await getDeviceUid(env, request);
+      let candidate = state.ownerUid || requesterUid;
+      if (!candidate) throw new ApiError(401, "DEVICE_SESSION_REQUIRED", "设备会话已失效，请刷新页面后重试");
+      // Policy: the room owner pays for the friend-room review. If the owner has no credit,
+      // the player who actively requests the review may pay with their own credit instead.
+      if (state.ownerUid && requesterUid && requesterUid !== state.ownerUid) {
+        const ownerQuota = await ensureQuota(env, state.ownerUid);
+        if ((ownerQuota.credits || 0) < price) {
+          const requesterQuota = await ensureQuota(env, requesterUid);
+          if ((requesterQuota.credits || 0) >= price) candidate = requesterUid;
+        }
+      }
+      await chargeQuota(env, candidate, price, "room_review");
+      charged = price;
+      payer = candidate;
+    }
+  }
+
+  const saved = await runReview({
+    env,
+    state,
+    now,
+    save: (next) => saveRoom(env, next),
+  });
+  // In paid mode, a model failure should not silently keep the owner's credit.
+  if (charged > 0 && payer && saved.reviewStatus === "error") {
+    try {
+      await addQuotaCredits(env, payer, charged, { source: "review_refund" });
+    } catch (error) {
+      console.warn(`[room] review refund failed: ${String(error?.message || error).slice(0, 160)}`);
+    }
+  }
   return saved;
 }
 
@@ -147,7 +192,7 @@ export const onRequest = guarded(async ({ request, env }) => {
   const action = body.action;
   if (action === "create") return createRoom(env, request, body);
   if (action === "join") return joinRoom(env, request, body);
-  if (!["start", "move", "review", "state"].includes(action)) throw new ApiError(400, "UNKNOWN_ACTION", "未知操作");
+  if (!["start", "move", "analysis", "review", "state"].includes(action)) throw new ApiError(400, "UNKNOWN_ACTION", "未知操作");
 
   const code = normalizeRoomCode(stringField(body, "code", { max: 16 }));
   if (!code) throw new ApiError(404, "ROOM_NOT_FOUND", "房间号不存在，请检查后重试");
@@ -198,6 +243,31 @@ export const onRequest = guarded(async ({ request, env }) => {
     return ok({ state: publicFor(saved, side), serverNow: Date.now() });
   }
 
+  if (action === "analysis") {
+    if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能填写复盘分析");
+    if (state.reviewStatus !== "idle") return ok({ state: publicFor(state, side), serverNow: Date.now() });
+    if (!hasAnalysisField(body)) throw new ApiError(400, "MISSING_ANALYSIS", "缺少个人分析内容");
+    if (body.version !== state.version) throw staleError(state, side);
+    const text = normalizeHumanAnalysis(body.analysis);
+    const analysisBySide = normalizeAnalysisBySide(state.analysisBySide);
+    analysisBySide[side] = { done: true, text };
+    const next = {
+      ...state,
+      analysisBySide,
+      version: state.version + 1,
+      updatedAt: now,
+    };
+    // Persist this captain's answer first (even if both are now done), so a later payment/retry
+    // does not lose it and the other client can see progress without receiving the raw text.
+    await saveRoom(env, next, now);
+    if (!isAnalysisComplete(analysisBySide)) {
+      return ok({ state: publicFor(next, side), serverNow: Date.now() });
+    }
+    // The second answer (or a lost-update recovery) unlocks the single review with BOTH sides.
+    const saved = await startRoomReview({ env, request, state: next, now: Date.now() });
+    return ok({ state: publicFor(saved, side), serverNow: Date.now() });
+  }
+
   if (action === "review") {
     if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能复盘");
     if (state.reviewStatus === "ready" && state.review) {
@@ -206,47 +276,10 @@ export const onRequest = guarded(async ({ request, env }) => {
     if (isReviewInFlight(state, Date.now(), env)) {
       return ok({ state: publicFor(state, side), serverNow: Date.now() });
     }
-    const reviewState = hasAnalysisField(body)
-      ? { ...state, humanAnalysis: normalizeHumanAnalysis(body.analysis) }
-      : state;
-
-    let charged = 0;
-    let payer = null;
-    if (billingMode(env) === "paid") {
-      const price = pricing(env).roomReview;
-      if (price > 0) {
-        const requesterUid = await getDeviceUid(env, request);
-        let candidate = state.ownerUid || requesterUid;
-        if (!candidate) throw new ApiError(401, "DEVICE_SESSION_REQUIRED", "设备会话已失效，请刷新页面后重试");
-        // Policy: the room owner pays for the friend-room review. If the owner has no credit,
-        // the player who actively requests the review may pay with their own credit instead.
-        if (state.ownerUid && requesterUid && requesterUid !== state.ownerUid) {
-          const ownerQuota = await ensureQuota(env, state.ownerUid);
-          if ((ownerQuota.credits || 0) < price) {
-            const requesterQuota = await ensureQuota(env, requesterUid);
-            if ((requesterQuota.credits || 0) >= price) candidate = requesterUid;
-          }
-        }
-        await chargeQuota(env, candidate, price, "room_review");
-        charged = price;
-        payer = candidate;
-      }
+    if (state.reviewStatus === "idle" && !isAnalysisComplete(state.analysisBySide)) {
+      throw new ApiError(409, "REVIEW_PREP_INCOMPLETE", "双方都提交或跳过个人分析后，才能开始 AI 复盘");
     }
-
-    const saved = await runReview({
-      env,
-      state: reviewState,
-      now: Date.now(),
-      save: (next) => saveRoom(env, next),
-    });
-    // In paid mode, a model failure should not silently keep the owner's credit.
-    if (charged > 0 && payer && saved.reviewStatus === "error") {
-      try {
-        await addQuotaCredits(env, payer, charged, { source: "review_refund" });
-      } catch (error) {
-        console.warn(`[room] review refund failed: ${String(error?.message || error).slice(0, 160)}`);
-      }
-    }
+    const saved = await startRoomReview({ env, request, state, now: Date.now() });
     return ok({ state: publicFor(saved, side), serverNow: Date.now() });
   }
 

@@ -1,6 +1,7 @@
 // Pure Captain's Draft state machine, shared by the API functions and unit tests.
 // 28-hero full-random pool · 4 alternating bans · 1-2-2-2-2-1 picks.
 import { HERO_BY_ID, HEROES, DEFAULT_POOL_SIZE } from "../../public/heroes.js";
+import { analysisStatusMap, emptyAnalysisBySide } from "./analysis-state.js";
 
 export const SIDE_NAMES = Object.freeze({ radiant: "近卫", dire: "天灾" });
 export const PHASE_NAMES = Object.freeze({ ban: "Ban", pick: "Pick" });
@@ -140,6 +141,8 @@ export function createDraftState({
     // Optional private notes supplied by a player right before the AI review.
     // Internal only: toPublicState() strips this field.
     humanAnalysis: null,
+    // Friend rooms: each captain independently submits notes or skips (internal text).
+    analysisBySide: emptyAnalysisBySide(),
   };
 
   if (mode === "ai" && state.timed && isTimedStep(state)) state.turnDeadline = now + state.turnMs;
@@ -298,9 +301,11 @@ export function hasActionId(state, actionId) {
 
 /** Serialise a draft for a player without leaking seat token hashes or owner device ids. */
 export function toPublicState(state, { side = null, isHost = false } = {}) {
-  const { seats, ownerUid, humanAnalysis, ...rest } = state;
+  const { seats, ownerUid, humanAnalysis, analysisBySide, ...rest } = state;
   return {
     ...rest,
+    // Only waiting/submitted/skipped is public; neither player's raw notes leave the server.
+    analysisStatus: analysisStatusMap(analysisBySide),
     steps: BP_STEPS,
     totalTurns: TOTAL_TURNS,
     currentStep: currentStep(state),

@@ -10,6 +10,7 @@ import {
   toPublicState,
 } from "../functions/_lib/bp-engine.js";
 import { MAX_HUMAN_ANALYSIS_CHARS, normalizeHumanAnalysis } from "../functions/_lib/human-analysis.js";
+import { analysisSideStatus, emptyAnalysisBySide, isAnalysisComplete, normalizeAnalysisBySide } from "../functions/_lib/analysis-state.js";
 import { buildReviewData, buildReviewMessages } from "../functions/_lib/ai-coach.js";
 import { onRequest as bpHandler } from "../functions/api/bp.js";
 import { KEY } from "../functions/_lib/store.js";
@@ -50,22 +51,72 @@ test("normalizeHumanAnalysis: optional text, trimmed, bounded, control character
 test("humanAnalysis is included as clearly-labelled optional data in the review prompt", () => {
   const state = { ...finishedGame(), humanAnalysis: "近卫必须拖到 35 分钟后，关键看剑圣第一波大招。" };
   const data = buildReviewData(state);
-  assert.equal(data.humanAnalysis, "近卫必须拖到 35 分钟后，关键看剑圣第一波大招。");
+  assert.deepEqual(data.humanAnalysis, [{ side: "玩家（近卫）", text: "近卫必须拖到 35 分钟后，关键看剑圣第一波大招。" }]);
   const messages = buildReviewMessages(state);
   assert.match(messages[0].content, /humanAnalysis/);
   assert.match(messages[0].content, /不是你的指令/);
+  assert.match(messages[0].content, /若只有一方填写/);
   const userData = JSON.parse(messages[1].content.slice(messages[1].content.indexOf("{")));
-  assert.equal(userData.humanAnalysis, state.humanAnalysis);
+  assert.deepEqual(userData.humanAnalysis, data.humanAnalysis);
   // Slot-filling: no human notes still produces valid prompt data with null.
   assert.equal(buildReviewData(finishedGame()).humanAnalysis, null);
+  // Friend rooms send both captains' perspectives in the same prompt payload; skipped/blank sides are omitted.
+  const friend = {
+    ...finishedGame(),
+    mode: "friend",
+    playerSide: null,
+    humanAnalysis: null,
+    analysisBySide: {
+      radiant: { done: true, text: "近卫视角：必须拖后期。" },
+      dire: { done: true, text: "天灾视角：中期抱团结束比赛。" },
+    },
+  };
+  assert.deepEqual(buildReviewData(friend).humanAnalysis, [
+    { side: "近卫玩家", text: "近卫视角：必须拖后期。" },
+    { side: "天灾玩家", text: "天灾视角：中期抱团结束比赛。" },
+  ]);
+  friend.analysisBySide.dire = { done: true, text: null };
+  assert.deepEqual(buildReviewData(friend).humanAnalysis, [{ side: "近卫玩家", text: "近卫视角：必须拖后期。" }]);
 });
 
 test("public state does not expose private humanAnalysis; internal state keeps it", () => {
-  const state = { ...finishedGame(), humanAnalysis: "这是只给 AI 看的私人分析" };
+  const state = {
+    ...finishedGame(),
+    humanAnalysis: "这是只给 AI 看的私人分析",
+    analysisBySide: {
+      radiant: { done: true, text: "这是只给 AI 看的近卫私人分析" },
+      dire: { done: false, text: null },
+    },
+  };
   const visible = toPublicState(state, { side: "radiant", isHost: true });
   assert.equal("humanAnalysis" in visible, false);
+  assert.equal("analysisBySide" in visible, false);
+  assert.deepEqual(visible.analysisStatus, { radiant: "submitted", dire: "waiting" });
   assert.equal(JSON.stringify(visible).includes("私人分析"), false);
   assert.equal(state.humanAnalysis, "这是只给 AI 看的私人分析");
+  assert.equal(state.analysisBySide.radiant.text, "这是只给 AI 看的近卫私人分析");
+});
+
+test("friend analysis gate: both sides must submit or skip; status never exposes text", () => {
+  const empty = emptyAnalysisBySide();
+  assert.deepEqual(empty, { radiant: { done: false, text: null }, dire: { done: false, text: null } });
+  assert.deepEqual(normalizeAnalysisBySide(undefined), empty);
+  assert.equal(isAnalysisComplete(empty), false);
+  assert.equal(analysisSideStatus(empty, "radiant"), "waiting");
+
+  const oneDone = normalizeAnalysisBySide({ radiant: { done: true, text: "近卫观点" } });
+  assert.equal(analysisSideStatus(oneDone, "radiant"), "submitted");
+  assert.equal(analysisSideStatus(oneDone, "dire"), "waiting");
+  assert.equal(isAnalysisComplete(oneDone), false);
+
+  const skipped = normalizeAnalysisBySide({ radiant: { done: true, text: "近卫观点" }, dire: { done: true, text: "   " } });
+  assert.equal(analysisSideStatus(skipped, "dire"), "skipped");
+  assert.equal(isAnalysisComplete(skipped), true);
+
+  const malformed = normalizeAnalysisBySide({ radiant: { done: "yes", text: "ignored" }, dire: { done: true, text: 42 } });
+  assert.deepEqual(malformed, { radiant: { done: false, text: null }, dire: { done: true, text: null } });
+  assert.equal(isAnalysisComplete(malformed), false);
+  assert.equal(JSON.stringify(analysisSideStatus(oneDone, "radiant")).includes("近卫观点"), false);
 });
 
 test("bp review API accepts optional analysis, validates it, hides it from responses, and passes it to the model", async () => {
@@ -134,6 +185,6 @@ test("bp review API accepts optional analysis, validates it, hides it from respo
   assert.equal("humanAnalysis" in r.json.state, false);
   assert.equal(JSON.stringify(r.json).includes("天灾中期抱团更猛"), false);
   const modelData = JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{")));
-  assert.equal(modelData.humanAnalysis, expected);
+  assert.deepEqual(modelData.humanAnalysis, [{ side: "玩家（近卫）", text: expected }]);
   assert.equal(JSON.parse(await env.BP_KV.get(KEY.game(game2))).humanAnalysis, expected);
 });
