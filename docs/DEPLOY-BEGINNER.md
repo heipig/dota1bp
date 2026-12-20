@@ -153,11 +153,46 @@
 7. 打开站点测试：
    - 点“人机对战” → 选边、选计时 → 开始 BP。
    - AI 回合应该显示“AI 教练正在思考…”并给出带锐评的英雄。
-   - 打完最后一个 Pick 后会先弹出“复盘前，说说你的看法”对话框（选填，最多 600 字）。人机局中，可以写下你看到的对线、团战、胜负手等，再点“带上分析，开始复盘”；也可以点“跳过，直接复盘”。随后会生成“终局复盘”和五维评分。
-   - 好友房要讲公平：两位队长都要各自提交或跳过，都作答后服务器才会把两边的选择合并、一起交给 AI 并开始复盘。要是对方先提交了，你会看到“对方已提交，现在等你了”，可以补上自己的分析，也可以点“跳过，不补充”；你提交后只需等对方，AI 不会提前开始。补充只会作为 AI 的参考，原文不会展示给对方或原样公开在页面上；点右上角 × 可以先关闭，报告顶部仍可重新打开。
+   - 打完最后一个 Pick 后会自动生成“终局复盘”和五维评分（现在不再先弹输入框）。标题下会写着 **你的阵营：近卫 / 天灾**，胜率和阵容里你的那一边也带「你」字。
+   - 看结果不服气？点结果下方的 **「不服！我要反馈！」**。弹窗的文本框上方会保留双方完整阵容（带「你」标记），在下面写你不服的理由（最多 600 字），再点提交。AI 会重新分析，并在新结果里给出 **「AI 对反馈的回应」**：每条意见都标注“采纳 / 部分采纳 / 反驳”和理由；有道理的意见会倾向采纳，不成立的会被反驳。还不服可以再点一次，**每局最多 3 次**，反馈重评不另扣额度。
+   - 好友房的反馈也讲公平：一方先提交反馈后，另一方会自动看到“对方已经提交了反馈，现在轮到你了”，可以写自己的看法或点 **「跳过，不补充」**；双方都提交或跳过之后，AI 才会把两边意见合并重新分析，在这之前旧结果保留、不会先调用 AI。反馈原文不会出现在 API/对方输入框里，但 AI 的回应会展示给双方，可能概括或引用你写的观点，所以不要写密码等敏感信息。
    - 部署后网页通过 `https://` 打开，复制按钮和长按保存图片才会按 HTTPS 能力工作。
 
 DeepSeek 的地址和模型已经写在 `wrangler.toml` 里了（`https://api.deepseek.com/v1`、`deepseek-chat`），新手不用改。用其他 OpenAI 兼容服务时，改 `wrangler.toml` 里的 `LLM_BASE_URL` / `LLM_MODEL`，Commit → Push，再在 Cloudflare 里设置对应的 `LLM_API_KEY`。
+
+---
+
+## 第 4.5 步（强烈建议）：创建 D1 数据库，解决好友房同步慢
+
+**为什么要做**：Cloudflare KV 的读取默认会在边缘缓存 60 秒，好友房用 KV 时，一台手机操作后另一台可能要等很久才能看到（这就是之前“对面 10 秒才变化”的主要原因）。新代码已经支持把好友房状态放到 **D1**（强一致数据库），前端也改成了约每 1 秒轮询。**不创建 D1 也能玩，只是同步可能仍然慢；创建并绑定后才会变快。** 这一步只需要做一次，大约 1 分钟。
+
+1. 打开 Cloudflare Dashboard → 左侧 **Storage & Databases** → **D1 SQL database** → **Create database**。
+   - **Name**：`dota1bp-rooms`
+   - **Location**：保持默认（Automatic）
+   - 点 Create。
+2. 点开刚创建的数据库，复制页面上显示的 **Database ID**（一串像 UUID 的字符，不是名字）。
+3. 用记事本打开项目根目录的 **`wrangler.toml`**，找到这段被 `#` 注释掉的配置（大约在 KV 配置下面）：
+
+   ```toml
+   # [[d1_databases]]
+   # binding = "BP_DB"
+   # database_name = "dota1bp-rooms"
+   # database_id = "<YOUR_D1_DATABASE_ID>"
+   ```
+
+   把这三行前面的 `#` 和空格删掉，把 `<YOUR_D1_DATABASE_ID>` 换成第 2 步复制的 ID（**保留双引号**），保存。改完应类似：
+
+   ```toml
+   [[d1_databases]]
+   binding = "BP_DB"
+   database_name = "dota1bp-rooms"
+   database_id = "8b1c2d3e-4f56-7890-abcd-1234567890ef"
+   ```
+
+4. 打开 GitHub Desktop → Summary 填 `Enable D1 room sync` → **Commit to main** → **Push origin**。
+5. 等 Cloudflare Pages 新部署变成 **Success**，再打开好友房试。**不需要手动建表**：第一次请求时程序会自动创建 `room_state` 表；旧 KV 房间第一次打开会自动复制到 D1。
+
+> 实在不想自己改 `wrangler.toml`：把 Database ID 发给维护代码的人，让对方帮你加进配置并推送即可。不要把 ID 和 API Key 搞混：这个 ID 不是密钥，但也不要用错。
 
 ---
 
@@ -185,8 +220,10 @@ DeepSeek 的地址和模型已经写在 `wrangler.toml` 里了（`https://api.de
 | 现象 | 可能原因 | 怎么办 |
 | --- | --- | --- |
 | 首页打得开，但开局/建房报错、页面提示“服务端未绑定 BP_KV” | `wrangler.toml` 的 KV ID 还是 0 或填错 | 第 1 步重新复制 Namespace ID，替换两处，Commit/Push |
+| 好友房一台手机操作后，另一台要好几秒才更新 | 还没绑 D1，KV 的读取缓存导致延迟 | 按第 4.5 步创建 D1 并在 `wrangler.toml` 启用 `BP_DB`，Commit/Push；只改轮询间隔无法消除 KV 缓存 |
 | 构建成功但 AI 不动；或点开显示“AI · 备用策略” | Key 未配、Key 错误、额度用完、服务不可用 | 检查 Cloudflare Secret `LLM_API_KEY`；模型异常时备用策略是预期兜底，不影响对局进行 |
 | 终局显示“AI 复盘暂时没能完成” | 同上；或 `LLM_API_KEY` 没在最新部署生效 | 核对 Key；Settings 里改完后必须 Retry deployment |
+| 点反馈后显示“AI 回应反馈时暂时卡住了” | 模型超时或没按格式返回 `feedbackResponse`；本轮反馈已保存 | 点“重新回应反馈”重试，不用重新输入；多次失败检查 Key / 额度 / 服务状态 |
 | 构建报 `Missing script: build:css` | 仓库根目录不是项目根目录 | 确认仓库根下有 `package.json`；或 Pages 的 Root directory 填正确的子目录 |
 | 构建报 Node / Tailwind 版本问题 | 默认 Node 版本较低 | Pages 项目 Settings → Variables and Secrets 添加 `NODE_VERSION = 22`（Production + Preview），Retry deployment |
 | 打开 GitHub 仓库只看到一个 `.gitattributes`，项目文件全没有 | GitHub Desktop 把新仓库建在了项目文件夹里层的同名子文件夹，真正的项目根目录没被 Git 管理 | 让仓库根目录回到直接包含 `package.json` 的那一层，再重新 Commit 并 Push；确认 GitHub Desktop 顶部显示的 Repository 路径没有多套一层同名文件夹 |

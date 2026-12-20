@@ -143,7 +143,9 @@ function emptyGame() {
   return { mode: null, state: null, id: null, token: null, roomCode: null, side: null, isHost: false, clockOffset: 0 };
 }
 
-const ANALYSIS_MAX_CHARS = 600;
+const FEEDBACK_MAX_CHARS = 600;
+const FEEDBACK_MAX_ROUNDS = 3;
+const ROOM_POLL_MS = 1000;
 
 const ui = {
   screen: "boot",
@@ -163,9 +165,9 @@ const ui = {
   redeemError: "",
   redeemInput: "",
   reviewNotice: "",
-  analysisPromptedKey: null,
-  analysisDraft: "",
-  analysisError: "",
+  feedbackPromptedKey: null,
+  feedbackDraft: "",
+  feedbackError: "",
   billing: { mode: "free", credits: 0, totalSpent: 0, totalRedeemed: 0, pricing: null },
 };
 
@@ -181,7 +183,7 @@ function freshNet() {
     refreshInFlight: false,
     deadlineHandled: null,
     reviewInFlight: false,
-    analysisInFlight: false,
+    feedbackInFlight: false,
     lastReviewAttempt: 0,
     reviewBlocked: false,
     reviewNetworkRetries: 0,
@@ -194,29 +196,36 @@ function billingIsPaid() {
   return ui.billing?.mode === "paid";
 }
 
-function otherAnalysisSide(side) {
+function opponentSide(side) {
   return side === "radiant" ? "dire" : "radiant";
 }
 
-function analysisStatusFor(state, side) {
-  const status = state?.analysisStatus?.[side];
+function feedbackStatusFor(state, side) {
+  const status = state?.feedback?.responses?.[side];
   return status === "submitted" || status === "skipped" ? status : "waiting";
 }
 
-function isFriendAnalysisComplete(state) {
-  return analysisStatusFor(state, "radiant") !== "waiting" && analysisStatusFor(state, "dire") !== "waiting";
+function feedbackRemaining(state) {
+  return Math.max(0, FEEDBACK_MAX_ROUNDS - (state?.feedbackRound || 0));
 }
 
-function analysisRoomHint(state) {
-  const other = analysisStatusFor(state, otherAnalysisSide(game.side));
-  if (other === "submitted") return "对方已经提交了分析，现在等你了；双方都提交或跳过后，会一起交给 AI 复盘。";
-  if (other === "skipped") return "对方已经选择跳过，现在等你了；你提交后，双方的选择会一起交给 AI 复盘。";
-  return "双方都提交或跳过后，才会一起交给 AI 复盘（选填，也可以跳过）。";
+function feedbackRoomHint(state) {
+  if (feedbackStatusFor(state, game.side) !== "waiting") return "你的反馈已经记录。";
+  if (game.mode !== "friend") return "提交后 AI 会重新分析，并逐条回应你的意见。";
+  if (!state.feedback) return "提交后会先等对方回应；双方都提交或跳过后，AI 才会合并意见重新分析。";
+  const other = feedbackStatusFor(state, opponentSide(game.side));
+  if (other === "submitted") return "对方已经提交了反馈，现在轮到你了；你也可以跳过，让 AI 只按对方的意见重新分析。";
+  if (other === "skipped") return "对方已跳过；提交后 AI 会按你的反馈重新分析。";
+  return "双方都提交或跳过后，AI 才会合并意见重新分析。";
 }
 
-function updateAnalysisModalHint(state) {
-  const hint = document.querySelector("[data-analysis-hint]");
-  if (hint) hint.textContent = analysisRoomHint(state);
+function updateFeedbackModalHint(state) {
+  const hint = document.querySelector("[data-feedback-hint]");
+  if (hint) hint.textContent = feedbackRoomHint(state);
+}
+
+function canSkipPendingFeedback(state) {
+  return game.mode === "friend" && state?.feedback?.status === "collecting" && feedbackStatusFor(state, game.side) === "waiting";
 }
 
 /** Paid mode keeps the credit badge in sync after a start/review charge. */
@@ -415,31 +424,33 @@ function renderModal() {
     MODAL_ROOT.innerHTML = "";
     return;
   }
-  if (modal.type === "analysis") {
-    const value = ui.analysisDraft || "";
+  if (modal.type === "feedback") {
+    const value = ui.feedbackDraft || "";
     const count = Array.from(value).length;
+    const state = game.state;
     const isFriend = game.mode === "friend";
-    const hint = isFriend ? analysisRoomHint(game.state) : "提交后会立刻开始生成终局复盘。";
-    const copy = isFriend
-      ? `AI 没真正打过 Dota，有些细节它想不到。写下你的观察（选填，最多 ${ANALYSIS_MAX_CHARS} 字）；双方都提交或跳过后，AI 会合并参考两边内容再开始复盘。`
-      : `AI 没真正打过 Dota，有些细节它想不到。把你看到的对线、团战、胜负手或担心的地方写下来，会一起交给 AI 教练参考。选填，最多 ${ANALYSIS_MAX_CHARS} 字。`;
-    const skipLabel = isFriend ? "跳过，不补充" : "跳过，直接复盘";
-    const submitLabel = isFriend ? "提交我的分析" : "带上分析，开始复盘";
+    const canSkip = canSkipPendingFeedback(state);
+    const hint = feedbackRoomHint(state);
+    const secondaryLabel = canSkip ? "跳过，不补充" : "算了，不反馈";
+    const submitLabel = canSkip ? "提交我的反馈" : isFriend ? "提交反馈" : "提交反馈，让 AI 重新分析";
+    const round = state?.feedback?.round || (state?.feedbackRound || 0) + 1;
+    const remaining = feedbackRemaining(state);
     MODAL_ROOT.innerHTML = `<div class="modal-backdrop" id="modal-backdrop">
-      <div class="modal-sheet analysis-sheet" role="dialog" aria-modal="true" aria-labelledby="analysis-title">
+      <div class="modal-sheet feedback-sheet" role="dialog" aria-modal="true" aria-labelledby="feedback-title">
         <div class="modal-head">
-          <div><div class="eyebrow">HUMAN INSIGHT · OPTIONAL</div><h3 class="modal-title" id="analysis-title">复盘前，说说你的看法</h3></div>
-          <button type="button" class="icon-btn" data-action="close-modal" aria-label="稍后再说">${icon("close")}</button>
+          <div><div class="eyebrow">FEEDBACK · ROUND ${round}</div><h3 class="modal-title" id="feedback-title">不服！说说哪里不对</h3></div>
+          <button type="button" class="icon-btn" data-action="close-modal" aria-label="关闭">${icon("close")}</button>
         </div>
-        <p class="analysis-copy">${copy}</p>
-        <textarea class="analysis-input" id="analysis-input" data-analysis-input maxlength="${ANALYSIS_MAX_CHARS}" placeholder="例如：近卫对线更强，天灾中期抱团更猛；近卫必须拖到 35 分钟后，关键看剑圣第一波大招……" aria-label="个人分析，选填">${esc(value)}</textarea>
-        <div class="analysis-meta"><span data-analysis-hint>${esc(hint)}</span><span class="analysis-counter" data-analysis-count>${count} / ${ANALYSIS_MAX_CHARS}</span></div>
-        ${ui.analysisError ? `<p class="form-error" role="alert">${esc(ui.analysisError)}</p>` : ""}
-        <div class="analysis-actions">
-          <button type="button" class="btn btn-ghost" data-action="analysis-skip">${skipLabel}</button>
-          <button type="button" class="btn btn-primary" data-action="analysis-submit">${icon("sparkles")} ${submitLabel}</button>
+        <p class="analysis-copy">AI 没真正打过 Dota，你的观察可能比它更准。指出它漏掉或判断错的地方；它会重新分析、逐条回应你的意见，并给出新结果。</p>
+        ${feedbackLineupsHtml(state)}
+        <textarea class="analysis-input feedback-input" id="feedback-input" data-feedback-input maxlength="${FEEDBACK_MAX_CHARS}" placeholder="例如：你把近卫的对线优势看低了，这个阵容其实拖不到后期；真正决定胜负的是……" aria-label="不服的理由">${esc(value)}</textarea>
+        <div class="analysis-meta"><span data-feedback-hint>${esc(hint)}</span><span class="analysis-counter" data-feedback-count>${count} / ${FEEDBACK_MAX_CHARS}</span></div>
+        ${ui.feedbackError ? `<p class="form-error" role="alert">${esc(ui.feedbackError)}</p>` : ""}
+        <div class="analysis-actions feedback-actions">
+          <button type="button" class="btn btn-ghost" data-action="feedback-secondary">${secondaryLabel}</button>
+          <button type="button" class="btn btn-primary" data-action="feedback-submit">${icon("sparkles")} ${submitLabel}</button>
         </div>
-        <p class="modal-tip">${isFriend ? "你的原文不会展示给对方，会发送给 AI 模型作参考；请勿填写敏感个人信息。" : "补充会发送给 AI 模型作参考，不会原样展示在页面上；请勿填写敏感个人信息。"}</p>
+        <p class="modal-tip">反馈会发送给 AI 重新分析${isFriend ? "，AI 的回应会显示在双方的结果页上" : ""}；请勿填写敏感个人信息。还可反馈 ${remaining} 次。</p>
       </div>
     </div>`;
     return;
@@ -615,9 +626,9 @@ function screenHome() {
         <button type="button" class="mode-card mode-friend" data-action="open-room-menu">
           <span class="mode-icon">${icon("users")}</span>
           <span class="mode-body">
-            <span class="mode-meta">FRIEND ROOM · 2s SYNC</span>
+          <span class="mode-meta">FRIEND ROOM · 1s SYNC</span>
             <span class="mode-title">好友约战</span>
-            <span class="mode-copy">生成 6 位房间号发给微信好友。两台手机每 2 秒同步，轮流执掌近卫与天灾。</span>
+            <span class="mode-copy">生成 6 位房间号发给微信好友。两台手机每约 1 秒同步，轮流执掌近卫与天灾。</span>
             <span class="mode-tags"><span class="mini-tag">房间号分享</span><span class="mini-tag">选边</span><span class="mini-tag">终局 AI 复盘</span></span>
           </span>
           <span class="mode-arrow">${icon("arrow")}</span>
@@ -701,11 +712,11 @@ function screenRoomMenu() {
     </section>`;
   }
   return `<div class="screen setup-screen">
-    ${topbarHtml({ title: "好友约战", sub: "FRIEND ROOM · 2s SYNC", backAction: "go-home", right: `<span class="top-chip">${ui.roomTimed ? "限时" : "不限时"}</span>` })}
+    ${topbarHtml({ title: "好友约战", sub: "FRIEND ROOM · 1s SYNC", backAction: "go-home", right: `<span class="top-chip">${ui.roomTimed ? "限时" : "不限时"}</span>` })}
     <div class="setup-head">
       <div class="eyebrow">PRIVATE ROOM · SHARE A CODE</div>
       <h1 class="setup-title">把房间号，<br><span class="gold-text">丢进微信群里。</span></h1>
-      <p class="setup-copy">一人建房，一人加入。两台手机每 2 秒同步一次 BP 状态，选边、Ban/Pick 和终局复盘都在云端完成。</p>
+      <p class="setup-copy">一人建房，一人加入。两台手机约每 1 秒同步一次 BP 状态，选边、Ban/Pick 和终局复盘都在云端完成。</p>
     </div>
     ${tabs}
     ${body}
@@ -754,7 +765,7 @@ function screenLobby() {
       <div class="lobby-seats">${seatCardHtml(s, "radiant")}${seatCardHtml(s, "dire")}</div>
       ${status}
     </section>
-    <p class="micro-copy">房间状态每 2 秒自动同步 · 退出后可在首页继续这间房</p>
+    <p class="micro-copy">房间状态约每 1 秒自动同步 · 退出后可在首页继续这间房</p>
   </div>`;
 }
 
@@ -826,7 +837,7 @@ function actionLogItemHtml(action, state) {
 function draftDockHtml(state, step, isMyTurn, aiTurn) {
   if (!isMyTurn) {
     return `<div class="action-dock dock-passive" aria-live="polite">
-      <div class="dock-passive-inner">${spinner()}<div><div class="dock-title">${aiTurn ? "AI 教练思考中…" : `等待${sideName(step.side)}队长行动…`}</div><div class="dock-sub">${aiTurn ? "每次选择都会附上一句 6.83 锐评" : "房间每 2 秒同步，对手行动后自动刷新"}</div></div></div>
+          <div class="dock-passive-inner">${spinner()}<div><div class="dock-title">${aiTurn ? "AI 教练思考中…" : `等待${sideName(step.side)}队长行动…`}</div><div class="dock-sub">${aiTurn ? "每次选择都会附上一句 6.83 锐评" : "房间约每 1 秒同步，对手行动后自动刷新"}</div></div></div>
     </div>`;
   }
   const selectedHeroes = ui.selected.map((id) => HERO_BY_ID[id]).filter(Boolean);
@@ -897,7 +908,7 @@ function screenDraft() {
     sub = `${step.label} · 每次选择都会附上一句 6.83 锐评`;
   } else {
     title = `等待${sideName(step.side)}队长 · ${step.label}`;
-    sub = "房间每 2 秒同步，对手行动后会自动刷新";
+      sub = "房间约每 1 秒同步，对手行动后会自动刷新";
   }
   const bannerClass = isMyTurn ? "is-you" : aiTurn ? "is-ai" : "is-waiting";
   const logHtml = s.actions.length
@@ -910,7 +921,7 @@ function screenDraft() {
   return `<div class="screen draft-screen">
     ${topbarHtml({
       title: s.mode === "ai" ? "人机对战" : `好友房 · ${s.code}`,
-      sub: s.mode === "ai" ? `你是${sideName(mySide)} · ${modeLabel(s)}` : `你是${sideName(mySide)} · 每 2 秒同步`,
+      sub: s.mode === "ai" ? `你是${sideName(mySide)} · ${modeLabel(s)}` : `你是${sideName(mySide)} · 约每 1 秒同步`,
       backAction: "leave-to-home",
       right: `<span class="top-chip">${esc(timingLabel(s).replace("秒/回合", "s"))}</span>`,
     })}
@@ -951,9 +962,9 @@ function winrateVerdictHtml(review) {
   return `<section class="panel verdict-panel">
     <div class="verdict-head"><span class="eyebrow">AI 胜率预测</span><span class="favored-chip">${esc(favoredLabel(review))}</span></div>
     <div class="winrate-row">
-      <div class="win-side radiant"><span class="win-label">近卫</span><div class="win-range">${r.min}%–${r.max}%</div></div>
+      <div class="win-side radiant"><span class="win-label">近卫${game.side === "radiant" ? ' <i class="you-tag">你</i>' : ""}</span><div class="win-range">${r.min}%–${r.max}%</div></div>
       <div class="vs-medallion">VS</div>
-      <div class="win-side dire"><span class="win-label">天灾</span><div class="win-range">${d.min}%–${d.max}%</div></div>
+      <div class="win-side dire"><span class="win-label">天灾${game.side === "dire" ? ' <i class="you-tag">你</i>' : ""}</span><div class="win-range">${d.min}%–${d.max}%</div></div>
     </div>
     <div class="winrate-track" aria-hidden="true"><div class="track-radiant" style="width:${radiantMid}%"></div><div class="track-dire" style="width:${100 - radiantMid}%"></div></div>
     <div class="verdict-foot"><span>模型基于双方完整 BP 的胜率预估</span><span>仅供参考</span></div>
@@ -988,7 +999,7 @@ function reportLineupsHtml(state) {
       ${["radiant", "dire"].map((side) => {
         const picks = teamPickHeroes(state, side);
         return `<div class="lineup-report-row ${side}">
-          <div class="lineup-report-label"><span>${sideName(side)}</span><small>${SIDE_EN[side]}</small></div>
+          <div class="lineup-report-label"><span>${sideName(side)}${state.you?.side === side || game.side === side ? ' <i class="you-tag">你</i>' : ""}</span><small>${SIDE_EN[side]}</small></div>
           <div class="lineup-report-picks">${picks.map((hero, i) => `<span class="lineup-report-pick" title="${esc(hero.name)}"><img src="${esc(hero.avatar)}" alt="" loading="lazy" decoding="async"><b>${i + 1}P</b>${esc(hero.name)}</span>`).join("")}</div>
         </div>`;
       }).join("")}
@@ -1047,49 +1058,86 @@ function reportEndActionsHtml() {
   </div>`;
 }
 
-function analysisWaitHtml(state) {
-  if (state.mode === "friend") {
-    const mine = analysisStatusFor(state, game.side);
-    const other = analysisStatusFor(state, otherAnalysisSide(game.side));
-    if (mine === "waiting") {
-      const otherCopy = other === "submitted"
-        ? "对方已经提交了分析，现在等你的视角。"
-        : other === "skipped"
-          ? "对方已经选择了跳过，现在等你的选择。"
-          : "双方都提交或跳过后，才会一起交给 AI 复盘。";
-      return `<section class="panel review-loading analysis-wait">
-        <div class="coach-orb"><span class="coach-ring"></span>${icon("sparkles", "icon-lg")}</div>
-        <div class="eyebrow">ONE MORE THING · OPTIONAL</div>
-        <h2 class="loading-title">复盘前，${other === "waiting" ? "补充你的看法" : "就等你了"}</h2>
-        <p class="loading-copy">AI 没真正打过 Dota，你的视角能补上它想不到的细节。${otherCopy} 选填，最多 ${ANALYSIS_MAX_CHARS} 字。</p>
-        <button type="button" class="btn btn-primary btn-block analysis-open-btn" data-action="open-analysis-modal">${icon("sparkles")} 填写我的分析</button>
-        <button type="button" class="text-btn" data-action="analysis-skip">跳过，不补充</button>
+const FEEDBACK_STANCE_LABEL = { accepted: "采纳", partially_accepted: "部分采纳", rebutted: "反驳" };
+
+function reportYouBadgeHtml(state) {
+  const side = state.you?.side || game.side;
+  return `<div class="report-you ${side}"><span class="report-you-kicker">你的阵营</span><strong class="report-you-side">${sideName(side)}<small>${SIDE_EN[side]}</small></strong></div>`;
+}
+
+/** Both complete lineups shown above the feedback textarea and inside the feedback dialog. */
+function feedbackLineupsHtml(state) {
+  return `<div class="feedback-lineups" aria-label="双方阵容">${["radiant", "dire"].map((side) => {
+    const picks = teamPickHeroes(state, side);
+    const isYou = (state.you?.side || game.side) === side;
+    return `<div class="feedback-lineup ${side}">
+      <div class="feedback-lineup-head"><span class="feedback-lineup-name">${sideName(side)}<small>${SIDE_EN[side]}</small></span>${isYou ? '<i class="you-tag">你</i>' : ""}</div>
+      <div class="feedback-lineup-picks">${picks.map((hero) => `<span class="feedback-lineup-pick"><img src="${esc(hero.avatar)}" alt="" loading="lazy" decoding="async"><span>${esc(hero.name)}</span></span>`).join("")}</div>
+    </div>`;
+  }).join("")}</div>`;
+}
+
+function feedbackResponseHtml(review) {
+  const fb = review?.feedbackResponse;
+  if (!fb || !Array.isArray(fb.items) || !fb.items.length) return "";
+  const round = review.round ? `第 ${review.round} 轮反馈复盘` : "根据反馈重新分析";
+  return `<section class="report-section feedback-response-section">
+    <div class="section-heading"><h2>AI 对反馈的回应</h2><span>${round}</span></div>
+    <div class="panel feedback-response-panel">
+      <div class="feedback-response-summary">${icon("sparkles", "icon-xs")}<p>${esc(fb.summary || "已根据你的反馈重新评估。")}</p></div>
+      <div class="feedback-response-list">${fb.items.map((item) => `<div class="feedback-response-item is-${esc(item.stance)}">
+        <div class="feedback-response-top"><span class="feedback-stance">${esc(FEEDBACK_STANCE_LABEL[item.stance] || item.stance)}</span><p class="feedback-point">${esc(item.point)}</p></div>
+        <p class="feedback-reply">${esc(item.reply)}</p>
+      </div>`).join("")}</div>
+    </div>
+  </section>`;
+}
+
+function feedbackCtaHtml(state) {
+  const active = state.feedback;
+  if (active && active.status === "collecting") {
+    const mine = feedbackStatusFor(state, game.side);
+    const other = feedbackStatusFor(state, opponentSide(game.side));
+    if (game.mode === "friend" && mine === "waiting") {
+      return `<section class="feedback-cta panel feedback-collecting">
+        <div class="eyebrow">FEEDBACK · ROUND ${active.round}</div>
+        <h3 class="feedback-cta-title">${other === "skipped" ? "轮到你反馈了" : "对方不服，你怎么看？"}</h3>
+        <p class="feedback-cta-copy">${other === "submitted" ? "对方已经提交了反馈。你也可以写下自己的理由，或跳过让 AI 只按对方的意见重新分析。" : "对方已经选择跳过；提交你的意见后，AI 会按它重新分析。"}</p>
+        <div class="feedback-cta-actions">
+          <button type="button" class="btn btn-primary btn-small" data-action="open-feedback-modal">${icon("sparkles", "icon-xs")} 写下我的反馈</button>
+          <button type="button" class="btn btn-ghost btn-small" data-action="feedback-skip">跳过，不补充</button>
+        </div>
       </section>`;
     }
-    return `<section class="panel review-loading analysis-wait waiting-opponent">
-      <div class="coach-orb"><span class="coach-ring"></span>${icon("clock", "icon-lg")}</div>
-      <div class="eyebrow">WAITING FOR THE OTHER CAPTAIN</div>
-      <h2 class="loading-title">你已${mine === "submitted" ? "提交" : "选择跳过"}，等对方…</h2>
-      <p class="loading-copy">双方都提交或跳过后，AI 才会合并两边内容开始复盘。你填写的内容不会展示给对方。</p>
-      <div class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-    </section>`;
+    if (game.mode === "friend") {
+      return `<section class="feedback-cta panel feedback-waiting">
+        <div class="eyebrow">WAITING FOR THE OTHER CAPTAIN</div>
+        <h3 class="feedback-cta-title">你已${mine === "submitted" ? "提交反馈" : "选择跳过"}，等对方回应…</h3>
+        <p class="feedback-cta-copy">双方都提交或跳过后，AI 才会合并两边的意见重新分析；对方作答前不会先调用 AI。</p>
+        <div class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+      </section>`;
+    }
   }
-  return `<section class="panel review-loading analysis-wait">
-    <div class="coach-orb"><span class="coach-ring"></span>${icon("sparkles", "icon-lg")}</div>
-    <div class="eyebrow">ONE MORE THING · OPTIONAL</div>
-    <h2 class="loading-title">复盘前，补充你的看法</h2>
-    <p class="loading-copy">AI 没真正打过 Dota，你看到的对线、团战和临场细节可能比它更准。选填，最多 ${ANALYSIS_MAX_CHARS} 字；不填也能直接复盘。</p>
-    <button type="button" class="btn btn-primary btn-block analysis-open-btn" data-action="open-analysis-modal">${icon("sparkles")} 填写分析并开始 AI 复盘</button>
-    <button type="button" class="text-btn" data-action="analysis-skip">跳过，直接复盘</button>
+  const remaining = feedbackRemaining(state);
+  if (remaining <= 0) {
+    return `<section class="feedback-cta panel feedback-done"><p>本局的 ${FEEDBACK_MAX_ROUNDS} 次反馈重评已经用完，AI 的结论就到这里。</p></section>`;
+  }
+  return `<section class="feedback-cta panel">
+    <div class="eyebrow">NOT CONVINCED?</div>
+    <h3 class="feedback-cta-title">不服？说出来。</h3>
+    <p class="feedback-cta-copy">AI 没真正打过 Dota，你的观察可能补上它想不到的细节。写下哪里不对，它会重新分析并逐条回应；有理有据的意见会倾向采纳。</p>
+    <button type="button" class="btn btn-primary btn-block feedback-open-btn" data-action="open-feedback-modal">${icon("sparkles")} 不服！我要反馈！</button>
+    <p class="feedback-cta-note">每局最多反馈 ${FEEDBACK_MAX_ROUNDS} 次 · 还可反馈 ${remaining} 次</p>
   </section>`;
 }
 
 function reviewLoadingHtml(state) {
+  const refeedback = Boolean(state.feedback);
   return `<section class="panel review-loading">
     <div class="coach-orb"><span class="coach-ring"></span>${icon("sparkles", "icon-lg")}</div>
-    <div class="eyebrow">AI COACH IS THINKING</div>
-    <h2 class="loading-title">AI 教练正在复盘…</h2>
-    <p class="loading-copy">正在拆解双方阵容、对线、团战与 BP 克制，通常需要 10–30 秒。</p>
+    <div class="eyebrow">${refeedback ? "AI COACH IS RECHECKING" : "AI COACH IS THINKING"}</div>
+    <h2 class="loading-title">${refeedback ? "AI 教练正在回应反馈…" : "AI 教练正在复盘…"}</h2>
+    <p class="loading-copy">${refeedback ? "正在逐条核对玩家的意见与 BP 事实，重新评估评分、胜率与胜负手，通常需要 10–30 秒。" : "正在拆解双方阵容、对线、团战与 BP 克制，通常需要 10–30 秒。"}</p>
     <div class="thinking-dots" aria-hidden="true"><span></span><span></span><span></span></div>
     ${state.reviewStatus === "pending" ? `<button type="button" class="text-btn loading-retry" data-action="retry-review">卡住了？点此重新请求复盘</button>` : ""}
   </section>`;
@@ -1097,28 +1145,31 @@ function reviewLoadingHtml(state) {
 
 function reviewErrorHtml(state) {
   const message = ui.reviewNotice || state.reviewError || "请稍后重试";
+  const refeedback = Boolean(state.feedback);
   return `<section class="panel review-error">
     <div class="error-orb">${icon("alert", "icon-lg")}</div>
-    <div class="eyebrow">REVIEW PAUSED</div>
-    <h2 class="loading-title">AI 复盘暂时没能完成</h2>
+    <div class="eyebrow">${refeedback ? "FEEDBACK RECHECK PAUSED" : "REVIEW PAUSED"}</div>
+    <h2 class="loading-title">${refeedback ? "AI 回应反馈时暂时卡住了" : "AI 复盘暂时没能完成"}</h2>
     <p class="loading-copy">${esc(message)}</p>
-    <button type="button" class="btn btn-primary btn-small" data-action="retry-review">${icon("refresh", "icon-xs")} 重新生成复盘</button>
+    <button type="button" class="btn btn-primary btn-small" data-action="retry-review">${icon("refresh", "icon-xs")} ${refeedback ? "重新回应反馈" : "重新生成复盘"}</button>
     ${billingIsPaid() ? `<button type="button" class="text-btn" data-action="open-redeem">兑换次数</button>` : ""}
   </section>`;
 }
 
 function screenReport() {
   const s = game.state;
-  const review = s.reviewStatus === "ready" && s.review ? s.review : null;
+  const feedbackProcessing = s.feedback?.status === "complete";
+  const review = s.reviewStatus === "ready" && s.review && !feedbackProcessing ? s.review : null;
   const head = `<div class="report-head">
     <div class="eyebrow">AI COACH · FINAL REPORT</div>
     <h1 class="report-title">这一局，<span class="gold-text">赢在哪？</span></h1>
     <p class="report-copy">${esc(modeLabel(s))} · ${esc(timingLabel(s))}${s.code ? ` · 房间 ${esc(s.code)}` : ""}${s.finishedAt ? ` · ${esc(formatDateTime(s.finishedAt))}` : ""}</p>
+    ${reportYouBadgeHtml(s)}
   </div>`;
 
-  const reviewBusy = s.reviewStatus === "pending" || net.reviewInFlight || net.analysisInFlight || (s.mode === "friend" && isFriendAnalysisComplete(s));
+  const reviewBusy = s.reviewStatus === "pending" || s.reviewStatus === "idle" || net.reviewInFlight || net.feedbackInFlight || feedbackProcessing;
   const reviewHtml = review
-    ? `${winrateVerdictHtml(review)}${coachQuoteHtml(review)}
+    ? `${winrateVerdictHtml(review)}${coachQuoteHtml(review)}${feedbackResponseHtml(review)}
        <section class="report-section">
          <div class="section-heading"><h2>五维评分</h2><span>每项 10 分 · 满分 50</span></div>
          <div class="score-grid">${scoreCardHtml("radiant", review.scores.radiant)}${scoreCardHtml("dire", review.scores.dire)}</div>
@@ -1126,14 +1177,15 @@ function screenReport() {
        <section class="report-section">
          <div class="section-heading"><h2>核心胜负手</h2><span>AI 教练划重点</span></div>
          <div class="panel factor-panel">${factorsHtml(review)}</div>
-       </section>`
+       </section>
+       ${feedbackCtaHtml(s)}`
     : s.reviewStatus === "error"
       ? reviewErrorHtml(s)
       : ui.reviewNotice
         ? reviewErrorHtml(s)
         : reviewBusy
           ? reviewLoadingHtml(s)
-          : analysisWaitHtml(s);
+          : reviewLoadingHtml(s);
 
   const dock = review
     ? `<div class="report-dock">
@@ -1232,8 +1284,8 @@ function heartbeat() {
     const wanted =
       ui.screen === "lobby" ||
       ui.screen === "draft" ||
-      (ui.screen === "report" && state.reviewStatus !== "ready");
-    if (wanted && !net.pollInFlight && now - net.lastPollAt >= 2000) {
+      ui.screen === "report";
+    if (wanted && !net.pollInFlight && now - net.lastPollAt >= ROOM_POLL_MS) {
       net.pollInFlight = true;
       net.lastPollAt = now;
       pollRoomState().finally(() => { net.pollInFlight = false; });
@@ -1252,7 +1304,7 @@ function heartbeat() {
         }
       }
     } else if (ui.screen === "report" && state.reviewStatus === "pending") {
-      if (!net.reviewInFlight && !net.pollInFlight && now - net.lastPollAt >= 2000) {
+      if (!net.reviewInFlight && !net.pollInFlight && now - net.lastPollAt >= ROOM_POLL_MS) {
         net.pollInFlight = true;
         net.lastPollAt = now;
         refreshAiState({ silent: true }).finally(() => { net.pollInFlight = false; });
@@ -1261,41 +1313,56 @@ function heartbeat() {
   }
 
   if (
-    game.mode === "friend" &&
     ui.screen === "report" &&
     state.status === "finished" &&
     state.reviewStatus === "idle" &&
-    isFriendAnalysisComplete(state) &&
-    !net.analysisInFlight &&
-    !net.reviewInFlight &&
     !net.reviewBlocked &&
-    !ui.reviewNotice &&
-    !ui.modal &&
+    !net.reviewInFlight &&
+    !net.feedbackInFlight &&
     now >= net.lastReviewAttempt
   ) {
-    // Fallback for a rare interrupted request: both captains already answered, so the review is unlocked.
+    // The initial review starts automatically as soon as the last Pick is locked (no pre-review dialog).
+    let canAutoRequest = true;
+    if (billingIsPaid() && game.mode === "friend" && !game.isHost) {
+      const price = ui.billing.pricing?.roomReview ?? 1;
+      canAutoRequest = (ui.billing.credits ?? 0) >= price;
+    }
+    if (canAutoRequest) triggerReview();
+  }
+
+  if (
+    ui.screen === "report" &&
+    state.status === "finished" &&
+    state.reviewStatus === "ready" &&
+    state.feedback?.status === "complete" &&
+    !net.reviewInFlight &&
+    !net.feedbackInFlight &&
+    !net.reviewBlocked &&
+    now >= net.lastReviewAttempt
+  ) {
+    // Fallback if a completed feedback round's re-review request was interrupted.
     triggerReview();
   }
 
   if (
     ui.screen === "report" &&
     state.status === "finished" &&
-    state.reviewStatus === "idle" &&
-    !net.reviewBlocked &&
-    !net.reviewInFlight &&
-    !net.analysisInFlight &&
-    !ui.reviewNotice &&
-    !ui.modal
+    state.reviewStatus === "ready" &&
+    state.review &&
+    state.feedback?.status === "collecting" &&
+    game.mode === "friend" &&
+    feedbackStatusFor(state, game.side) === "waiting" &&
+    !ui.modal &&
+    !net.feedbackInFlight &&
+    !net.reviewInFlight
   ) {
-    // Prompt once for optional human insight. In a friend room, only a captain who has not yet
-    // answered sees the dialog; the review starts only after BOTH sides submit or skip.
-    const canPrompt = game.mode !== "friend" || analysisStatusFor(state, game.side) === "waiting";
-    const key = `${game.mode}:${game.id}:${state.finishedAt || ""}`;
-    if (canPrompt && ui.analysisPromptedKey !== key) {
-      ui.analysisPromptedKey = key;
-      ui.analysisDraft = "";
-      ui.analysisError = "";
-      ui.modal = { type: "analysis" };
+    // The other captain is collecting feedback: prompt this captain once for their view/skip.
+    const key = `feedback:${game.id}:${state.feedback.round}:${state.finishedAt || ""}`;
+    if (ui.feedbackPromptedKey !== key) {
+      ui.feedbackPromptedKey = key;
+      ui.feedbackDraft = "";
+      ui.feedbackError = "";
+      ui.modal = { type: "feedback" };
       renderModal();
     }
   }
@@ -1324,9 +1391,9 @@ function adoptGame({ mode, state, token, serverNow }) {
   ui.busy = null;
   ui.cardBusy = false;
   ui.reviewNotice = "";
-  ui.analysisPromptedKey = null;
-  ui.analysisDraft = "";
-  ui.analysisError = "";
+  ui.feedbackPromptedKey = null;
+  ui.feedbackDraft = "";
+  ui.feedbackError = "";
   ui.modal = null;
   if (mode === "ai") {
     saveAiSession({ gameId: state.id, token, side: state.you?.side || null });
@@ -1355,25 +1422,17 @@ function applyPayload(payload, { preserveScroll = true } = {}) {
     ui.pendingMove = null;
   }
   if (next.reviewStatus === "ready") ui.reviewNotice = "";
+  const myFeedbackStatus = feedbackStatusFor(next, game.side);
   if (
-    game.mode === "friend" &&
-    prev &&
-    analysisStatusFor(prev, game.side) !== "waiting" &&
-    analysisStatusFor(next, game.side) === "waiting" &&
-    next.status === "finished" &&
-    next.reviewStatus === "idle"
+    ui.modal?.type === "feedback" &&
+    (next.status !== "finished" ||
+      next.reviewStatus !== "ready" ||
+      !next.review ||
+      !next.feedback ||
+      next.feedback.status !== "collecting" ||
+      myFeedbackStatus !== "waiting")
   ) {
-    // A very close pair of simultaneous submissions can overwrite each other in KV.
-    // If my recorded answer disappeared, ask once more with the local draft still intact.
-    ui.analysisPromptedKey = null;
-    showToastOnce("analysis-resync", "对方刚刚也提交了，请再确认一次你的分析", "info", 3200);
-  }
-  const myFriendStatus = game.mode === "friend" ? analysisStatusFor(next, game.side) : "waiting";
-  if (
-    ui.modal?.type === "analysis" &&
-    (next.status !== "finished" || next.reviewStatus !== "idle" || next.review || myFriendStatus !== "waiting")
-  ) {
-    // My own answer was recorded, the other player started the review, or it is no longer available.
+    // The review is being regenerated, finished, or this captain already answered this round.
     ui.modal = null;
   }
 
@@ -1397,8 +1456,10 @@ function applyPayload(payload, { preserveScroll = true } = {}) {
     versionChanged ||
     prev.status !== next.status ||
     prev.reviewStatus !== next.reviewStatus ||
-    prev.analysisStatus?.radiant !== next.analysisStatus?.radiant ||
-    prev.analysisStatus?.dire !== next.analysisStatus?.dire ||
+    prev.feedback?.status !== next.feedback?.status ||
+    prev.feedback?.round !== next.feedback?.round ||
+    prev.feedback?.responses?.radiant !== next.feedback?.responses?.radiant ||
+    prev.feedback?.responses?.dire !== next.feedback?.responses?.dire ||
     (prev.review?.generatedAt || 0) !== (next.review?.generatedAt || 0);
   const nextScreen = screenForState(next);
   if (nextScreen !== ui.screen) {
@@ -1408,16 +1469,16 @@ function applyPayload(payload, { preserveScroll = true } = {}) {
     return true;
   }
   if (stateChanged) {
-    const keepAnalysisModal =
-      ui.modal?.type === "analysis" &&
-      game.mode === "friend" &&
-      next.status === "finished" &&
-      next.reviewStatus === "idle" &&
-      myFriendStatus === "waiting";
-    if (keepAnalysisModal) {
-      // Someone else's answer just arrived while this player is typing: keep the textarea, focus and
-      // caret untouched, and only refresh the hint about the other captain.
-      updateAnalysisModalHint(next);
+    const keepFeedbackModal =
+      ui.modal?.type === "feedback" &&
+      next.reviewStatus === "ready" &&
+      next.review &&
+      next.feedback?.status === "collecting" &&
+      myFeedbackStatus === "waiting";
+    if (keepFeedbackModal) {
+      // The other captain just started/skipped feedback while this player is typing: keep the
+      // textarea, focus and caret untouched, and only refresh the hint.
+      updateFeedbackModalHint(next);
       return true;
     }
     if (preserveScroll) renderPreserve();
@@ -1439,9 +1500,9 @@ function handleLostGame(message) {
   ui.moveSending = false;
   ui.cardBusy = false;
   ui.reviewNotice = "";
-  ui.analysisPromptedKey = null;
-  ui.analysisDraft = "";
-  ui.analysisError = "";
+  ui.feedbackPromptedKey = null;
+  ui.feedbackDraft = "";
+  ui.feedbackError = "";
   ui.modal = null;
   ui.screen = "home";
   clearRoomUrl();
@@ -1533,7 +1594,7 @@ async function triggerAiTurn() {
   }
 }
 
-async function triggerReview({ analysis = undefined } = {}) {
+async function triggerReview() {
   if (net.reviewInFlight || !game.state || game.state.status !== "finished") return;
   const gen = generation;
   net.reviewInFlight = true;
@@ -1542,9 +1603,6 @@ async function triggerReview({ analysis = undefined } = {}) {
     const reviewBody = game.mode === "ai"
       ? { action: "review", gameId: game.id }
       : { action: "review", code: game.roomCode };
-    if (typeof analysis === "string" && game.mode === "ai") {
-      reviewBody.analysis = Array.from(analysis).slice(0, ANALYSIS_MAX_CHARS).join("");
-    }
     const payload = game.mode === "ai"
       ? await apiRequest("/api/bp", {
           method: "POST",
@@ -1580,12 +1638,6 @@ async function triggerReview({ analysis = undefined } = {}) {
       ui.reviewNotice = "AI 复盘请求没有成功，请检查网络后重试";
       renderPreserve();
       if (game.mode === "ai") void refreshAiState({ silent: true });
-    } else if (error.code === "INVALID_ANALYSIS" || error.code === "ANALYSIS_TOO_LONG") {
-      net.reviewBlocked = true;
-      ui.analysisError = error.message || "个人分析未通过校验";
-      ui.modal = { type: "analysis" };
-      renderModal();
-      renderPreserve();
     } else {
       net.reviewBlocked = true;
       ui.reviewNotice = error.message || "AI 复盘请求失败，请重试";
@@ -1943,6 +1995,9 @@ function resetToScreen(screen, { clearCurrent = false } = {}) {
   ui.busy = null;
   ui.cardBusy = false;
   ui.reviewNotice = "";
+  ui.feedbackPromptedKey = null;
+  ui.feedbackDraft = "";
+  ui.feedbackError = "";
   ui.modal = null;
   ui.screen = screen;
   clearRoomUrl();
@@ -1966,50 +2021,55 @@ function playAgain() {
   }
 }
 
-function openAnalysisModal() {
+function openFeedbackModal() {
   const s = game.state;
-  if (!s || s.status !== "finished" || s.reviewStatus !== "idle" || net.reviewInFlight || net.analysisInFlight) return;
-  if (game.mode === "friend" && analysisStatusFor(s, game.side) !== "waiting") return;
-  ui.analysisError = "";
-  ui.modal = { type: "analysis" };
+  if (!s || s.status !== "finished" || s.reviewStatus !== "ready" || !s.review) return;
+  if (s.feedback) {
+    if (game.mode !== "friend" || s.feedback.status !== "collecting" || feedbackStatusFor(s, game.side) !== "waiting") return;
+  } else if (feedbackRemaining(s) <= 0) return;
+  if (net.feedbackInFlight || net.reviewInFlight) return;
+  ui.feedbackError = "";
+  ui.modal = { type: "feedback" };
   renderModal();
 }
 
-function submitAnalysisAndReview(rawText) {
+function handleFeedbackSubmit(rawText) {
   const s = game.state;
-  if (!s || s.status !== "finished" || s.reviewStatus !== "idle" || net.reviewInFlight || net.analysisInFlight) return;
-  if (game.mode === "friend") {
-    void submitRoomAnalysis(rawText);
+  if (!s || s.reviewStatus !== "ready" || !s.review) return;
+  if (net.feedbackInFlight || net.reviewInFlight) return;
+  const text = Array.from(String(rawText ?? "")).slice(0, FEEDBACK_MAX_CHARS).join("").trim();
+  if (!text) {
+    ui.feedbackDraft = "";
+    ui.feedbackError = "写下你觉得哪里不服，再提交反馈";
+    renderModal();
     return;
   }
-  const text = Array.from(String(rawText ?? "")).slice(0, ANALYSIS_MAX_CHARS).join("");
-  ui.analysisDraft = text;
-  ui.analysisError = "";
-  ui.reviewNotice = "";
-  ui.modal = null;
-  net.reviewBlocked = false;
-  net.reviewNetworkRetries = 0;
-  net.lastReviewAttempt = 0;
-  renderModal();
-  triggerReview({ analysis: text });
-  renderPreserve();
+  void submitFeedback(text, { skip: false });
 }
 
-async function submitRoomAnalysis(rawText) {
-  const s = game.state;
-  if (game.mode !== "friend" || !s || s.status !== "finished" || s.reviewStatus !== "idle") return;
-  if (net.analysisInFlight || net.reviewInFlight) return;
-  if (analysisStatusFor(s, game.side) !== "waiting") return;
+function feedbackSecondaryAction() {
+  if (canSkipPendingFeedback(game.state)) {
+    void submitFeedback("", { skip: true });
+    return;
+  }
+  closeModal();
+}
 
-  const text = Array.from(String(rawText ?? "")).slice(0, ANALYSIS_MAX_CHARS).join("");
+async function submitFeedback(rawText, { skip = false } = {}) {
+  const s = game.state;
+  if (!s || s.status !== "finished" || s.reviewStatus !== "ready" || !s.review) return;
+  if (net.feedbackInFlight || net.reviewInFlight) return;
+  if (skip && !canSkipPendingFeedback(s)) return;
+  const text = Array.from(String(rawText ?? "")).slice(0, FEEDBACK_MAX_CHARS).join("").trim();
+
   const gen = generation;
-  ui.analysisDraft = text;
-  ui.analysisError = "";
+  ui.feedbackDraft = text;
+  ui.feedbackError = "";
   ui.reviewNotice = "";
   ui.modal = null;
   net.reviewBlocked = false;
   net.lastReviewAttempt = 0;
-  net.analysisInFlight = true;
+  net.feedbackInFlight = true;
   renderModal();
   renderPreserve();
 
@@ -2017,12 +2077,15 @@ async function submitRoomAnalysis(rawText) {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       if (gen !== generation) return;
       const current = game.state;
-      if (!current || current.status !== "finished" || current.reviewStatus !== "idle") return;
-      if (analysisStatusFor(current, game.side) !== "waiting") return;
+      if (!current || current.reviewStatus !== "ready" || !current.review) return;
+      if (game.mode === "friend" && current.feedback && current.feedback.status !== "collecting") return;
+      const body = game.mode === "ai"
+        ? { action: "feedback", gameId: game.id, text: skip ? "" : text }
+        : { action: "feedback", code: game.roomCode, version: current.version, text: skip ? "" : text };
       try {
-        const payload = await apiRequest("/api/room", {
+        const payload = await apiRequest(game.mode === "ai" ? "/api/bp" : "/api/room", {
           method: "POST",
-          body: { action: "analysis", code: game.roomCode, version: current.version, analysis: text },
+          body,
           playerToken: game.token,
           timeoutMs: 60000,
         });
@@ -2032,44 +2095,55 @@ async function submitRoomAnalysis(rawText) {
         return;
       } catch (error) {
         if (gen !== generation) return;
-        if (error.code === "STALE_STATE" && error.payload?.state) {
-          // The other captain's answer (or a retried request) won the version race. Sync and retry
-          // this captain's own answer against the new version so neither side's text is lost.
+        if (game.mode === "friend" && error.code === "STALE_STATE" && error.payload?.state) {
+          // The other captain's answer or a retried request won the version race; sync and retry mine.
           applyPayload(error.payload, { preserveScroll: true });
-          if (game.state?.reviewStatus === "idle" && analysisStatusFor(game.state, game.side) === "waiting") {
-            await new Promise((resolve) => window.setTimeout(resolve, 140 + Math.floor(Math.random() * 200)));
+          const fresh = game.state;
+          if (
+            fresh?.reviewStatus === "ready" &&
+            fresh.review &&
+            fresh.feedback?.status === "collecting" &&
+            feedbackStatusFor(fresh, game.side) === "waiting"
+          ) {
+            await new Promise((resolve) => window.setTimeout(resolve, 100 + Math.floor(Math.random() * 180)));
             continue;
           }
-          return;
-        }
-        if (error.code === "PAYMENT_REQUIRED") {
-          net.reviewBlocked = true;
-          ui.reviewNotice = error.message || "免费额度已用完，请兑换卡密后继续";
-          handlePaymentRequired(error);
-          renderPreserve();
           return;
         }
         if (error.code === "GAME_NOT_FOUND" || error.code === "ROOM_NOT_FOUND" || error.status === 404 || error.status === 403) {
           handleLostGame("对局或房间已过期");
           return;
         }
-        // Network / validation error: keep the draft in the dialog. Polling will reconcile if the write did land.
-        const validationMessage = error.code === "ANALYSIS_TOO_LONG" || error.code === "INVALID_ANALYSIS" ? error.message : "";
-        ui.analysisError = validationMessage || "提交没有成功，请检查网络后再试";
-        ui.modal = { type: "analysis" };
-        renderModal();
+        const networky = error.code === "NETWORK" || error.code === "TIMEOUT" || error.status === 408 || error.status === 0;
+        const message = networky ? "反馈没有提交成功，请检查网络后再试" : error.message || "反馈没有提交成功，请稍后再试";
+        ui.feedbackError = message;
+        const fresh = game.state;
+        const canReopen = Boolean(fresh?.reviewStatus === "ready" && fresh.review && (
+          fresh.feedback
+            ? fresh.feedback.status === "collecting" && feedbackStatusFor(fresh, game.side) === "waiting"
+            : feedbackRemaining(fresh) > 0
+        ));
+        if (canReopen) {
+          ui.modal = { type: "feedback" };
+          renderModal();
+        } else {
+          showToast(message, "error");
+        }
         renderPreserve();
         return;
       }
     }
-    if (gen === generation && game.state?.reviewStatus === "idle" && analysisStatusFor(game.state, game.side) === "waiting") {
-      ui.analysisError = "房间状态刚刚更新，请再点一次提交";
-      ui.modal = { type: "analysis" };
-      renderModal();
+    if (gen === generation) {
+      const fresh = game.state;
+      if (fresh?.reviewStatus === "ready" && fresh.review && fresh.feedback?.status === "collecting" && feedbackStatusFor(fresh, game.side) === "waiting") {
+        ui.feedbackError = "房间状态刚刚更新，请再点一次提交";
+        ui.modal = { type: "feedback" };
+        renderModal();
+      }
     }
   } finally {
     if (gen === generation) {
-      net.analysisInFlight = false;
+      net.feedbackInFlight = false;
       renderPreserve();
     }
   }
@@ -2081,9 +2155,7 @@ function retryReview() {
   net.reviewNetworkRetries = 0;
   net.lastReviewAttempt = 0;
   net.lastPollAt = 0;
-  // For AI games, reuse the locally kept draft after a network/402 failure.
-  // Friend rooms never pass text here: the server only unlocks the review after both sides answered.
-  triggerReview({ analysis: game.mode === "ai" && ui.analysisDraft ? ui.analysisDraft : undefined });
+  triggerReview();
   renderPreserve();
 }
 
@@ -2118,17 +2190,6 @@ async function submitRedeemForm(form) {
     net.reviewBlocked = false;
     net.lastReviewAttempt = 0;
     renderPreserve();
-    if (game.mode === "friend" && game.roomCode && game.state?.status === "finished" && game.state?.reviewStatus === "idle") {
-      // In paid mode a 402 can arrive after both captains' answers were already saved. Refresh the
-      // room state, then start the now-unlocked review automatically with the freshly added credit.
-      void (async () => {
-        await pollRoomState();
-        if (game.mode === "friend" && game.state?.status === "finished" && game.state?.reviewStatus === "idle" && isFriendAnalysisComplete(game.state)) {
-          triggerReview();
-          renderPreserve();
-        }
-      })();
-    }
   } catch (error) {
     ui.busy = null;
     ui.redeemError = error.message || "兑换失败，请检查卡密后重试";
@@ -2236,16 +2297,19 @@ async function handleAction(action, el, event) {
     case "retry-review":
       retryReview();
       break;
-    case "open-analysis-modal":
-      openAnalysisModal();
+    case "open-feedback-modal":
+      openFeedbackModal();
       break;
-    case "analysis-submit": {
-      const input = document.getElementById("analysis-input");
-      submitAnalysisAndReview(input ? input.value : ui.analysisDraft);
+    case "feedback-submit": {
+      const input = document.getElementById("feedback-input");
+      handleFeedbackSubmit(input ? input.value : ui.feedbackDraft);
       break;
     }
-    case "analysis-skip":
-      submitAnalysisAndReview("");
+    case "feedback-secondary":
+      feedbackSecondaryAction();
+      break;
+    case "feedback-skip":
+      void submitFeedback("", { skip: true });
       break;
     case "play-again":
       playAgain();
@@ -2326,10 +2390,10 @@ function bindGlobalEvents() {
   document.addEventListener("input", (event) => {
     const target = event.target;
     if (target instanceof HTMLTextAreaElement) {
-      if (target.matches("[data-analysis-input]")) {
-        ui.analysisDraft = target.value;
-        const counter = document.querySelector("[data-analysis-count]");
-        if (counter) counter.textContent = `${Array.from(target.value).length} / ${ANALYSIS_MAX_CHARS}`;
+      if (target.matches("[data-feedback-input]")) {
+        ui.feedbackDraft = target.value;
+        const counter = document.querySelector("[data-feedback-count]");
+        if (counter) counter.textContent = `${Array.from(target.value).length} / ${FEEDBACK_MAX_CHARS}`;
       }
       return;
     }

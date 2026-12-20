@@ -245,55 +245,109 @@ test("friend room: create → join → host start → moves → finish → revie
   assert.equal(state.status, "finished");
   assert.equal(state.actions.length, 10);
   assert.equal(state.reviewStatus, "idle");
+  assert.equal(state.feedback, null);
+  assert.equal(state.feedbackRound, 0);
 
-  // Both captains must respond (submit or skip) before the AI review can start.
+  // Feedback is only accepted after an AI review exists.
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: "先给 AI 看看" }, token: hostToken }), env);
+  assert.equal(r.status, 409);
+  assert.equal(r.json.error.code, "REVIEW_NOT_READY");
+
+  // The initial review starts directly — no pre-review analysis dialog anymore.
   r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: hostToken }), env);
-  assert.equal(r.status, 409);
-  assert.equal(r.json.error.code, "REVIEW_PREP_INCOMPLETE");
-  assert.equal(mock.reviews, 0);
-
-  const hostNote = "好友补充：近卫要拖到 35 分钟后，别和天灾打中期。";
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "analysis", code: roomCode, version: state.version, analysis: `  ${hostNote}  ` }, token: hostToken }), env);
-  assert.equal(r.status, 200, r.text);
-  state = r.json.state;
-  assert.deepEqual(state.analysisStatus, { radiant: "submitted", dire: "waiting" });
-  assert.equal(state.reviewStatus, "idle");
-  assert.equal(mock.reviews, 0);
-  assert.equal("analysisBySide" in state, false);
-  assert.equal(JSON.stringify(r.json).includes("别和天灾打中期"), false);
-
-  // Still waiting for the guest: review remains blocked.
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: guestToken }), env);
-  assert.equal(r.status, 409);
-  assert.equal(r.json.error.code, "REVIEW_PREP_INCOMPLETE");
-  assert.equal(mock.reviews, 0);
-
-  // A stale version is rejected with the latest public state for resync.
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "analysis", code: roomCode, version: state.version - 1, analysis: "过期请求" }, token: guestToken }), env);
-  assert.equal(r.status, 409);
-  assert.equal(r.json.error.code, "STALE_STATE");
-  assert.equal(r.json.state.analysisStatus.radiant, "submitted");
-  assert.equal(r.json.state.analysisStatus.dire, "waiting");
-
-  const guestNote = "天灾补充：中期抱团直接推，不给近卫拖后期的机会。";
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "analysis", code: roomCode, version: state.version, analysis: guestNote }, token: guestToken }), env);
   assert.equal(r.status, 200, r.text);
   state = r.json.state;
   assert.equal(state.reviewStatus, "ready");
-  assert.deepEqual(state.analysisStatus, { radiant: "submitted", dire: "submitted" });
   assert.equal(state.review.scores.dire.total, 37);
+  assert.equal(state.feedback, null);
+  assert.equal(state.feedbackRound, 0);
   assert.equal(mock.reviews, 1);
+  const initialGeneratedAt = state.review.generatedAt;
+
+  // Empty / stale first feedback is rejected.
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: "   " }, token: hostToken }), env);
+  assert.equal(r.status, 400);
+  assert.equal(r.json.error.code, "FEEDBACK_EMPTY");
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version - 1, text: "过期请求" }, token: hostToken }), env);
+  assert.equal(r.status, 409);
+  assert.equal(r.json.error.code, "STALE_STATE");
+  assert.equal(r.json.state.feedback, null);
+
+  // Round 1: the host pushes back; the review is NOT re-run until the guest also responds (or skips).
+  const hostNote = "好友反馈：近卫要拖到 35 分钟后，别和天灾打中期。";
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: `  ${hostNote}  ` }, token: hostToken }), env);
+  assert.equal(r.status, 200, r.text);
+  state = r.json.state;
+  assert.equal(state.reviewStatus, "ready");
+  assert.equal(state.review.generatedAt, initialGeneratedAt);
+  assert.equal(mock.reviews, 1);
+  assert.equal(state.feedbackRound, 0);
+  assert.deepEqual(state.feedback, {
+    round: 1,
+    status: "collecting",
+    requiredSides: ["radiant", "dire"],
+    responses: { radiant: "submitted", dire: "waiting" },
+  });
+  assert.equal(JSON.stringify(r.json).includes("别和天灾打中期"), false);
+  r = await call(roomHandler, jsonRequest(`/api/room?code=${roomCode}`, { method: "GET", token: guestToken }), env);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.state.feedback.responses.dire, "waiting");
+  assert.equal(JSON.stringify(r.json).includes("别和天灾打中期"), false);
+  // Calling review while feedback is collecting keeps the cached initial review, no model call.
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: guestToken }), env);
+  assert.equal(r.status, 200);
+  assert.equal(mock.reviews, 1);
+
+  const guestNote = "天灾反馈：中期抱团直接推，不给近卫拖后期的机会。";
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: guestNote }, token: guestToken }), env);
+  assert.equal(r.status, 200, r.text);
+  state = r.json.state;
+  assert.equal(state.reviewStatus, "ready");
+  assert.equal(state.feedbackRound, 1);
+  assert.equal(state.feedback, null);
+  assert.equal(state.review.round, 1);
+  assert.equal(state.review.feedbackResponse.items[0].stance, "partially_accepted");
+  assert.equal(state.review.scores.dire.total, 37);
+  assert.equal(mock.reviews, 2);
   assert.equal(JSON.stringify(r.json).includes("别和天灾打中期"), false);
   assert.equal(JSON.stringify(r.json).includes("中期抱团直接推"), false);
-  assert.equal("analysisBySide" in state, false);
-  const hiddenAfter = await internal(env, KEY.room(roomCode));
-  assert.deepEqual(hiddenAfter.analysisBySide, { radiant: { done: true, text: hostNote }, dire: { done: true, text: guestNote } });
-  const reviewModelData = JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{")));
-  assert.deepEqual(reviewModelData.humanAnalysis, [
+  const firstFeedbackPayload = JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{")));
+  assert.equal(firstFeedbackPayload.playerFeedback.round, 1);
+  assert.deepEqual(firstFeedbackPayload.playerFeedback.notes, [
     { side: "近卫玩家", text: hostNote },
     { side: "天灾玩家", text: guestNote },
   ]);
-  const reviewGeneratedAt = r.json.state.review.generatedAt;
+  assert.equal(firstFeedbackPayload.previousReview.summary, "天灾阵容容错更高，略占上风但要小心近卫前期的强压。");
+  let hiddenAfter = await internal(env, KEY.room(roomCode));
+  assert.equal(hiddenAfter.feedback, null);
+  assert.equal(hiddenAfter.feedbackRound, 1);
+
+  // Round 2: host submits, guest skips (empty text) — only the host's view is sent.
+  const hostNote2 = "第二轮反馈：我说的是近卫必须避免被拖进天灾的节奏。";
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: hostNote2 }, token: hostToken }), env);
+  assert.equal(r.status, 200, r.text);
+  state = r.json.state;
+  assert.equal(state.feedback.round, 2);
+  assert.equal(state.feedback.status, "collecting");
+  assert.equal(state.feedback.responses.radiant, "submitted");
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: "" }, token: guestToken }), env);
+  assert.equal(r.status, 200, r.text);
+  state = r.json.state;
+  assert.equal(state.reviewStatus, "ready");
+  assert.equal(state.feedbackRound, 2);
+  assert.equal(state.feedback, null);
+  assert.equal(state.review.round, 2);
+  assert.equal(mock.reviews, 3);
+  const secondFeedbackPayload = JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{")));
+  assert.equal(secondFeedbackPayload.playerFeedback.round, 2);
+  assert.deepEqual(secondFeedbackPayload.playerFeedback.notes, [{ side: "近卫玩家", text: hostNote2 }]);
+  assert.equal(Boolean(secondFeedbackPayload.previousReview.feedbackResponse), true);
+  assert.equal(JSON.stringify(r.json).includes("避免被拖进天灾的节奏"), false);
+  assert.equal(hiddenAfter.feedbackRound, 1);
+  hiddenAfter = await internal(env, KEY.room(roomCode));
+  assert.equal(hiddenAfter.feedback, null);
+  assert.equal(hiddenAfter.feedbackRound, 2);
+  const reviewGeneratedAt = state.review.generatedAt;
   r = await call(roomHandler, jsonRequest(`/api/room?code=${roomCode}`, { method: "GET", token: guestToken }), env);
   assert.equal(r.status, 200);
   assert.equal(r.json.state.reviewStatus, "ready");
@@ -301,7 +355,7 @@ test("friend room: create → join → host start → moves → finish → revie
   assert.equal(r.json.state.you.side, "dire");
   r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: guestToken }), env);
   assert.equal(r.status, 200);
-  assert.equal(mock.reviews, 1);
+  assert.equal(mock.reviews, 3);
   assert.equal(r.json.state.review.generatedAt, reviewGeneratedAt);
 });
 
@@ -435,31 +489,10 @@ test("paid mode (reserved): friend BP is free; AI review prefers host credits an
     state = r.json.state;
   }
   assert.equal(state.status, "finished");
-  assert.deepEqual(state.analysisStatus, { radiant: "waiting", dire: "waiting" });
-
-  // Host writes notes (free prep action, does not start the review yet).
-  const hostNote = "付费测试：近卫对线强，但要小心天灾中期推进。";
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "analysis", code: roomCode, version: state.version, analysis: hostNote }, token: hostToken, deviceToken: hostDevice }), env);
-  assert.equal(r.status, 200, r.text);
-  state = r.json.state;
-  assert.equal(state.reviewStatus, "idle");
-  assert.deepEqual(state.analysisStatus, { radiant: "submitted", dire: "waiting" });
-  assert.equal(mock.reviews, 0);
-
-  // Guest skips, unlocking the review; nobody has credit yet -> 402 and no model call.
-  // Both choices (host submitted text, guest explicitly skipped) are saved before the charge attempt.
-  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "analysis", code: roomCode, version: state.version, analysis: "" }, token: guestToken, deviceToken: guestDevice }), env);
-  assert.equal(r.status, 402);
-  assert.equal(r.json.error.code, "PAYMENT_REQUIRED");
-  assert.equal(mock.reviews, 0);
-  const afterPaymentRequired = await internal(env, KEY.room(roomCode));
-  assert.equal(afterPaymentRequired.reviewStatus, "idle");
-  assert.deepEqual(afterPaymentRequired.analysisBySide, {
-    radiant: { done: true, text: hostNote },
-    dire: { done: true, text: null },
-  });
+  // Nobody has credit yet -> the initial review costs a credit and fails with 402, no model call.
   r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: guestToken, deviceToken: guestDevice }), env);
   assert.equal(r.status, 402);
+  assert.equal(r.json.error.code, "PAYMENT_REQUIRED");
   assert.equal(mock.reviews, 0);
 
   // Guest redeems a 1-credit card; host still has zero. The requester pays as fallback.
@@ -472,10 +505,28 @@ test("paid mode (reserved): friend BP is free; AI review prefers host credits an
 
   r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "review", code: roomCode }, token: guestToken, deviceToken: guestDevice }), env);
   assert.equal(r.status, 200, r.text);
+  state = r.json.state;
   assert.equal(r.json.state.reviewStatus, "ready");
   assert.equal(mock.reviews, 1);
-  // Guest skipped, so only the host's perspective is sent to the model.
-  assert.deepEqual(JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{"))).humanAnalysis, [{ side: "近卫玩家", text: hostNote }]);
+  assert.equal(state.feedback, null);
+
+  // Feedback re-reviews are included up to the per-game cap and do not charge credits.
+  const hostFeedback = "付费测试：近卫对线强，但要小心天灾中期推进。";
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: hostFeedback }, token: hostToken, deviceToken: hostDevice }), env);
+  assert.equal(r.status, 200, r.text);
+  state = r.json.state;
+  assert.equal(state.feedback.round, 1);
+  assert.equal(state.feedback.status, "collecting");
+  r = await call(roomHandler, jsonRequest("/api/room", { body: { action: "feedback", code: roomCode, version: state.version, text: "" }, token: guestToken, deviceToken: guestDevice }), env);
+  assert.equal(r.status, 200, r.text);
+  state = r.json.state;
+  assert.equal(state.reviewStatus, "ready");
+  assert.equal(state.feedbackRound, 1);
+  assert.equal(state.feedback, null);
+  assert.equal(mock.reviews, 2);
+  const paidFeedbackPayload = JSON.parse(mock.lastRequest.messages[1].content.slice(mock.lastRequest.messages[1].content.indexOf("{")));
+  assert.equal(paidFeedbackPayload.playerFeedback.round, 1);
+  assert.deepEqual(paidFeedbackPayload.playerFeedback.notes, [{ side: "近卫玩家", text: hostFeedback }]);
 
   r = await call(redeemHandler, jsonRequest("/api/redeem", { body: { action: "session" }, deviceToken: guestDevice }), env);
   assert.equal(r.json.quota.credits, 0);

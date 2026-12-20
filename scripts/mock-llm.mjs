@@ -51,8 +51,8 @@ function decisionFor(data) {
   };
 }
 
-function reviewFor(data) {
-  return {
+function reviewFor(data, isFeedback = false) {
+  const review = {
     scores: REVIEW_SCORES,
     winrate: { direMin: 55, direMax: 59 },
     keyFactors: [
@@ -62,6 +62,23 @@ function reviewFor(data) {
     ],
     summary: "天灾的中期节奏与团战配合更稳定，略占上风；近卫需要靠后期上限翻盘。",
   };
+  if (isFeedback) {
+    const notes = data?.playerFeedback?.notes || [];
+    const items = notes.length
+      ? notes.map((note) => ({
+          point: `你提出：${String(note.text || "").replace(/\s+/g, " ").slice(0, 34)}${String(note.text || "").length > 34 ? "…" : ""}`,
+          stance: "partially_accepted",
+          reply: "重新核对 BP 数据后，采纳了其中关于阵容节奏的合理部分，并保留有数据依据的原结论；具体变化见更新后的评分与胜负手。",
+        }))
+      : [{ point: "玩家对上一版结论提出异议", stance: "partially_accepted", reply: "已重新核对 BP 数据并更新结论。" }];
+    review.winrate = { direMin: 54, direMax: 58 };
+    review.summary = "重新核对后，天灾仍然略占上风，但近卫的强压节奏值得重视，胜负更看前 25 分钟的发挥。";
+    review.feedbackResponse = {
+      summary: "部分采纳了玩家的意见：承认上一版对近卫节奏的描述不够充分，但保留天灾中期团战更稳的核心结论。",
+      items,
+    };
+  }
+  return review;
 }
 
 const server = http.createServer((req, res) => {
@@ -84,14 +101,15 @@ const server = http.createServer((req, res) => {
     }
     const system = body.messages?.[0]?.content || "";
     const isReview = system.includes("终局复盘");
+    const isFeedback = system.includes("feedbackResponse");
     const data = parseUserData(body);
-    const content = isReview ? reviewFor(data) : decisionFor(data);
+    const content = isReview ? reviewFor(data, isFeedback) : decisionFor(data);
     if (!content) {
       res.writeHead(400, { "content-type": "application/json" });
       res.end(JSON.stringify({ error: "could not understand prompt" }));
       return;
     }
-    console.log(`[mock-llm] ${isReview ? "review" : "decision"} →`, isReview ? "scorecard" : content.comments.join(" | "));
+    console.log(`[mock-llm] ${isReview ? (isFeedback ? "feedback-review" : "review") : "decision"} →`, isReview ? "scorecard" : content.comments.join(" | "));
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify({
       id: "mock-chatcmpl",

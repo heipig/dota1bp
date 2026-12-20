@@ -1,8 +1,9 @@
 // Coordinates the end-of-draft LLM review with a KV-backed lease so two polling clients do not
 // keep invoking the model. KV is eventually consistent; the lease is best-effort, not a mutex.
-import { generateReview } from "./ai-coach.js";
+import { generateFeedbackReview, generateReview } from "./ai-coach.js";
 import { GameError } from "./bp-engine.js";
 import { intEnv } from "./store.js";
+import { isFeedbackComplete } from "./review-feedback.js";
 
 export function reviewLeaseMs(env) {
   return intEnv(env, "REVIEW_LEASE_MS", 90_000, { min: 30_000, max: 300_000 });
@@ -34,7 +35,13 @@ export async function runReview({ env, state, now = Date.now(), save }) {
   if (!state || state.status !== "finished") {
     throw new GameError("NOT_FINISHED", "BP 尚未结束，暂时不能复盘", 409);
   }
-  if (state.reviewStatus === "ready" && state.review) return state;
+  const feedback = state.feedback && isFeedbackComplete(state, state.feedback) ? state.feedback : null;
+  if (state.feedback && !feedback) {
+    throw new GameError("FEEDBACK_INCOMPLETE", "需要等待双方都提交或跳过反馈后，才能重新分析", 409);
+  }
+  // A ready review is cached for normal requests; a completed feedback round is the one exception
+  // (the old review is still public while a friend-room feedback round is being collected).
+  if (state.reviewStatus === "ready" && state.review && !feedback) return state;
   if (isReviewInFlight(state, now, env)) return state;
 
   const pending = {
@@ -48,7 +55,9 @@ export async function runReview({ env, state, now = Date.now(), save }) {
   await save(pending);
 
   try {
-    const review = await generateReview(env, state);
+    const review = feedback
+      ? await generateFeedbackReview(env, state, feedback)
+      : await generateReview(env, state);
     const finishedAt = Date.now();
     const ready = {
       ...pending,
@@ -56,6 +65,8 @@ export async function runReview({ env, state, now = Date.now(), save }) {
       review,
       reviewError: null,
       reviewStartedAt: null,
+      feedback: null,
+      feedbackRound: feedback ? feedback.round : (state.feedbackRound || 0),
       updatedAt: finishedAt,
       version: pending.version + 1,
     };

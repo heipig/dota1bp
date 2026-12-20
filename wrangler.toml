@@ -22,6 +22,15 @@ id = "98bb2ff2be594bc9bd6dd715383d1c17"
 binding = "BP_KV"
 id = "98bb2ff2be594bc9bd6dd715383d1c17"
 
+# OPTIONAL BUT RECOMMENDED — removes friend-room polling lag caused by KV's edge cache.
+# Cloudflare Dashboard -> Storage & Databases -> D1 SQL database -> Create (name: dota1bp-rooms)
+# -> copy the Database ID -> uncomment the following 3 lines and replace the placeholder.
+# Without this binding, rooms keep working on KV exactly as before (slower: reads can be cached up to 60s).
+# [[d1_databases]]
+# binding = "BP_DB"
+# database_name = "dota1bp-rooms"
+# database_id = "<YOUR_D1_DATABASE_ID>"
+
 [vars]
 # Free by default: every feature is open and no credits are deducted.
 # Flip to "paid" later to enforce credits/redeem codes (see README).

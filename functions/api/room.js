@@ -20,11 +20,18 @@ import {
   clientIp,
 } from "../_lib/security.js";
 import { createSeats, makeSeat, otherSide, sideForPlayerToken } from "../_lib/player-auth.js";
-import { KEY, bumpRateLimit, getJson, intEnv, putJson, roomTtlSeconds } from "../_lib/store.js";
+import { bumpRateLimit, intEnv } from "../_lib/store.js";
+import { loadStoredRoom, saveStoredRoom, storedRoomExists } from "../_lib/room-store.js";
 import { isReviewInFlight, runReview } from "../_lib/review-service.js";
 import { addQuotaCredits, billingMode, chargeQuota, ensureQuota, pricing } from "../_lib/billing.js";
-import { hasAnalysisField, normalizeHumanAnalysis } from "../_lib/human-analysis.js";
-import { isAnalysisComplete, normalizeAnalysisBySide } from "../_lib/analysis-state.js";
+import {
+  MAX_FEEDBACK_ROUNDS,
+  emptyFeedbackResponses,
+  feedbackResponseStatus,
+  isFeedbackComplete,
+  normalizeFeedbackResponses,
+  parseFeedbackText,
+} from "../_lib/review-feedback.js";
 
 function publicFor(state, side) {
   return toPublicState(state, { side, isHost: state.hostSide === side });
@@ -40,24 +47,27 @@ function staleError(state, side) {
 async function loadRoom(env, codeInput) {
   const code = normalizeRoomCode(codeInput);
   if (!code) throw new ApiError(404, "ROOM_NOT_FOUND", "房间号不存在，请检查后重试");
-  const state = await getJson(env, KEY.room(code));
+  const state = await loadStoredRoom(env, code);
   if (!state || state.mode !== "friend") throw new ApiError(404, "ROOM_NOT_FOUND", "房间不存在或已过期");
   return state;
 }
 
 async function saveRoom(env, state, now = Date.now()) {
-  const saved = { ...state, updatedAt: now };
-  await putJson(env, KEY.room(state.code), saved, { ttlSeconds: roomTtlSeconds(env) });
-  return saved;
+  return saveStoredRoom(env, state, now);
 }
 
 async function startRoomReview({ env, request, state, now = Date.now() }) {
-  if (state.reviewStatus === "ready" && state.review) return state;
+  const feedback = state.feedback && isFeedbackComplete(state, state.feedback) ? state.feedback : null;
+  // A ready review is cached for normal requests; a completed feedback round is the exception
+  // (the old review stays public while the other captain's feedback is still being collected).
+  if (state.reviewStatus === "ready" && state.review && !feedback) return state;
   if (isReviewInFlight(state, now, env)) return state;
 
   let charged = 0;
   let payer = null;
-  if (billingMode(env) === "paid") {
+  // The first review follows the normal room-review billing policy. Feedback re-reviews do not
+  // charge extra credits; each game is limited to MAX_FEEDBACK_ROUNDS feedback rounds instead.
+  if (!feedback && billingMode(env) === "paid") {
     const price = pricing(env).roomReview;
     if (price > 0) {
       const requesterUid = await getDeviceUid(env, request);
@@ -98,8 +108,7 @@ async function startRoomReview({ env, request, state, now = Date.now() }) {
 async function allocateRoomCode(env) {
   for (let attempt = 0; attempt < 10; attempt += 1) {
     const code = generateRoomCode();
-    const existing = await getJson(env, KEY.room(code));
-    if (!existing) return code;
+    if (!(await storedRoomExists(env, code))) return code;
   }
   throw new ApiError(503, "ROOM_CODE_EXHAUSTED", "房间号分配失败，请稍后重试");
 }
@@ -192,7 +201,7 @@ export const onRequest = guarded(async ({ request, env }) => {
   const action = body.action;
   if (action === "create") return createRoom(env, request, body);
   if (action === "join") return joinRoom(env, request, body);
-  if (!["start", "move", "analysis", "review", "state"].includes(action)) throw new ApiError(400, "UNKNOWN_ACTION", "未知操作");
+  if (!["start", "move", "feedback", "review", "state"].includes(action)) throw new ApiError(400, "UNKNOWN_ACTION", "未知操作");
 
   const code = normalizeRoomCode(stringField(body, "code", { max: 16 }));
   if (!code) throw new ApiError(404, "ROOM_NOT_FOUND", "房间号不存在，请检查后重试");
@@ -243,43 +252,61 @@ export const onRequest = guarded(async ({ request, env }) => {
     return ok({ state: publicFor(saved, side), serverNow: Date.now() });
   }
 
-  if (action === "analysis") {
-    if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能填写复盘分析");
-    if (state.reviewStatus !== "idle") return ok({ state: publicFor(state, side), serverNow: Date.now() });
-    if (!hasAnalysisField(body)) throw new ApiError(400, "MISSING_ANALYSIS", "缺少个人分析内容");
-    if (body.version !== state.version) throw staleError(state, side);
-    const text = normalizeHumanAnalysis(body.analysis);
-    const analysisBySide = normalizeAnalysisBySide(state.analysisBySide);
-    analysisBySide[side] = { done: true, text };
-    const next = {
-      ...state,
-      analysisBySide,
-      version: state.version + 1,
-      updatedAt: now,
-    };
-    // Persist this captain's answer first (even if both are now done), so a later payment/retry
-    // does not lose it and the other client can see progress without receiving the raw text.
-    await saveRoom(env, next, now);
-    if (!isAnalysisComplete(analysisBySide)) {
-      return ok({ state: publicFor(next, side), serverNow: Date.now() });
-    }
-    // The second answer (or a lost-update recovery) unlocks the single review with BOTH sides.
-    const saved = await startRoomReview({ env, request, state: next, now: Date.now() });
-    return ok({ state: publicFor(saved, side), serverNow: Date.now() });
-  }
-
   if (action === "review") {
     if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能复盘");
-    if (state.reviewStatus === "ready" && state.review) {
+    const feedbackComplete = Boolean(state.feedback && isFeedbackComplete(state, state.feedback));
+    if (state.reviewStatus === "ready" && state.review && !feedbackComplete) {
       return ok({ state: publicFor(state, side), serverNow: Date.now() });
     }
     if (isReviewInFlight(state, Date.now(), env)) {
       return ok({ state: publicFor(state, side), serverNow: Date.now() });
     }
-    if (state.reviewStatus === "idle" && !isAnalysisComplete(state.analysisBySide)) {
-      throw new ApiError(409, "REVIEW_PREP_INCOMPLETE", "双方都提交或跳过个人分析后，才能开始 AI 复盘");
-    }
     const saved = await startRoomReview({ env, request, state, now: Date.now() });
+    return ok({ state: publicFor(saved, side), serverNow: Date.now() });
+  }
+
+  if (action === "feedback") {
+    if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能反馈");
+    if (state.reviewStatus === "pending") return ok({ state: publicFor(state, side), serverNow: Date.now() });
+    if (!state.review || state.reviewStatus !== "ready") {
+      throw new ApiError(409, "REVIEW_NOT_READY", "请先等 AI 给出复盘结果，再提交不服反馈");
+    }
+    if (body.version !== state.version) throw staleError(state, side);
+    const parsed = parseFeedbackText(body.text);
+    if (!parsed.ok) throw new ApiError(400, parsed.code, parsed.message);
+
+    let feedback = state.feedback
+      ? { ...state.feedback, responses: normalizeFeedbackResponses(state.feedback.responses) }
+      : null;
+    if (!feedback) {
+      if ((state.feedbackRound || 0) >= MAX_FEEDBACK_ROUNDS) {
+        throw new ApiError(409, "FEEDBACK_LIMIT_REACHED", `本局最多反馈重评 ${MAX_FEEDBACK_ROUNDS} 次，已经用完啦`);
+      }
+      if (!parsed.value) throw new ApiError(400, "FEEDBACK_EMPTY", "写下你觉得哪里不服，再提交反馈");
+      feedback = {
+        round: (state.feedbackRound || 0) + 1,
+        responses: emptyFeedbackResponses(),
+        startedAt: now,
+      };
+    } else if (feedbackResponseStatus(feedback.responses, side) !== "waiting") {
+      // Idempotent: this captain already answered this feedback round.
+      return ok({ state: publicFor(state, side), serverNow: Date.now() });
+    }
+
+    // The first responder must give a reason. Once a round is open, the other captain may
+    // write their own view or explicitly skip (empty text); both sides' answers are then merged.
+    feedback.responses[side] = { done: true, text: parsed.value };
+    const next = {
+      ...state,
+      feedback,
+      version: state.version + 1,
+      updatedAt: now,
+    };
+    await saveRoom(env, next, now);
+    if (!isFeedbackComplete(state, feedback)) {
+      return ok({ state: publicFor(next, side), serverNow: Date.now() });
+    }
+    const saved = await startRoomReview({ env, request, state: next, now: Date.now() });
     return ok({ state: publicFor(saved, side), serverNow: Date.now() });
   }
 

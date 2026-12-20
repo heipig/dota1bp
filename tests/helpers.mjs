@@ -57,7 +57,7 @@ export function createMockLlm(env) {
     let content;
     if (system.includes("终局复盘")) {
       state.reviews += 1;
-      content = JSON.stringify({
+      const review = {
         scores: {
           radiant: { lane: 8, midgame: 7, teamfight: 6, lategame: 7, draft: 8 },
           dire: { lane: 7, midgame: 6, teamfight: 8, lategame: 9, draft: 7 },
@@ -65,7 +65,18 @@ export function createMockLlm(env) {
         winrate: { direMin: 54, direMax: 58 },
         keyFactors: ["天灾双核发育更顺，中期团战先手更扎实。", "近卫前期对线有优势，需要把节奏压在 25 分钟前。"],
         summary: "天灾阵容容错更高，略占上风但要小心近卫前期的强压。",
-      });
+      };
+      if (system.includes("feedbackResponse")) {
+        review.feedbackResponse = {
+          summary: "重新核对后，采纳了玩家指出的合理节奏，同时保留有 BP 数据依据的结论。",
+          items: [{
+            point: "玩家指出上一版复盘忽略了阵容的节奏差异",
+            stance: "partially_accepted",
+            reply: "核对后确认这一点值得纳入，已重新评估相关维度；但原有数据依据的部分仍然保留。",
+          }],
+        };
+      }
+      content = JSON.stringify(review);
     } else {
       state.decisions += 1;
       const data = JSON.parse(payload);

@@ -17,7 +17,12 @@ import { playerTokenFromRequest, randomToken, getDeviceUid } from "../_lib/secur
 import { billingMode, chargeQuota, pricing } from "../_lib/billing.js";
 import { KEY, gameTtlSeconds, getJson, putJson } from "../_lib/store.js";
 import { runReview } from "../_lib/review-service.js";
-import { hasAnalysisField, normalizeHumanAnalysis } from "../_lib/human-analysis.js";
+import {
+  MAX_FEEDBACK_ROUNDS,
+  emptyFeedbackResponses,
+  normalizeFeedbackResponses,
+  parseFeedbackText,
+} from "../_lib/review-feedback.js";
 
 function publicFor(state, side) {
   return toPublicState(state, { side, isHost: true });
@@ -110,7 +115,7 @@ export const onRequest = guarded(async ({ request, env }) => {
   const action = body.action;
   if (action === "start") return startGame(env, request, body);
 
-  if (!["move", "ai", "review", "state"].includes(action)) throw new ApiError(400, "UNKNOWN_ACTION", "未知操作");
+  if (!["move", "ai", "review", "feedback", "state"].includes(action)) throw new ApiError(400, "UNKNOWN_ACTION", "未知操作");
   const id = stringField(body, "gameId", { max: 80 });
   const token = playerTokenFromRequest(request);
   if (!token) throw new ApiError(401, "PLAYER_TOKEN_REQUIRED", "缺少对局凭证");
@@ -191,12 +196,40 @@ export const onRequest = guarded(async ({ request, env }) => {
 
   if (action === "review") {
     if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能复盘");
-    // The optional analysis is stored in the private draft document and carried into the model prompt.
-    // Omitting the field keeps any previously stored analysis (so a retry after a model error reuses it).
-    const reviewState = hasAnalysisField(body)
-      ? { ...state, humanAnalysis: normalizeHumanAnalysis(body.analysis) }
-      : state;
-    const saved = await runReview({ env, state: reviewState, now: Date.now(), save: (next) => saveGame(env, next) });
+    const saved = await runReview({ env, state, now: Date.now(), save: (next) => saveGame(env, next) });
+    return ok({ state: publicFor(saved, side), serverNow: Date.now() });
+  }
+
+  if (action === "feedback") {
+    if (state.status !== "finished") throw new ApiError(409, "NOT_FINISHED", "BP 尚未结束，暂时不能反馈");
+    if (state.reviewStatus === "pending") return ok({ state: publicFor(state, side), serverNow: Date.now() });
+    if (state.reviewStatus !== "ready" || !state.review) {
+      throw new ApiError(409, "REVIEW_NOT_READY", "请先等 AI 给出复盘结果，再提交不服反馈");
+    }
+    const replacingPendingRound = Boolean(state.feedback && state.feedback.round);
+    if (!replacingPendingRound && (state.feedbackRound || 0) >= MAX_FEEDBACK_ROUNDS) {
+      throw new ApiError(409, "FEEDBACK_LIMIT_REACHED", `本局最多反馈重评 ${MAX_FEEDBACK_ROUNDS} 次，已经用完啦`);
+    }
+    const parsed = parseFeedbackText(body.text);
+    if (!parsed.ok) throw new ApiError(400, parsed.code, parsed.message);
+    if (!parsed.value) throw new ApiError(400, "FEEDBACK_EMPTY", "写下你觉得哪里不服，再提交反馈");
+
+    const responses = state.feedback
+      ? normalizeFeedbackResponses(state.feedback.responses)
+      : emptyFeedbackResponses();
+    responses[state.playerSide] = { done: true, text: parsed.value };
+    const feedback = {
+      round: state.feedback?.round ?? (state.feedbackRound || 0) + 1,
+      responses,
+      startedAt: state.feedback?.startedAt ?? now,
+    };
+    const next = {
+      ...state,
+      feedback,
+      version: state.version + 1,
+      updatedAt: now,
+    };
+    const saved = await runReview({ env, state: next, now: Date.now(), save: (nextState) => saveGame(env, nextState) });
     return ok({ state: publicFor(saved, side), serverNow: Date.now() });
   }
 
