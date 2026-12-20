@@ -188,6 +188,7 @@ DeepSeek 的地址和模型已经写在 `wrangler.toml` 里了（`https://api.de
 | 终局显示“AI 复盘暂时没能完成” | 同上；或 `LLM_API_KEY` 没在最新部署生效 | 核对 Key；Settings 里改完后必须 Retry deployment |
 | 构建报 `Missing script: build:css` | 仓库根目录不是项目根目录 | 确认仓库根下有 `package.json`；或 Pages 的 Root directory 填正确的子目录 |
 | 构建报 Node / Tailwind 版本问题 | 默认 Node 版本较低 | Pages 项目 Settings → Variables and Secrets 添加 `NODE_VERSION = 22`（Production + Preview），Retry deployment |
+| 打开 GitHub 仓库只看到一个 `.gitattributes`，项目文件全没有 | GitHub Desktop 把新仓库建在了项目文件夹里层的同名子文件夹，真正的项目根目录没被 Git 管理 | 让仓库根目录回到直接包含 `package.json` 的那一层，再重新 Commit 并 Push；确认 GitHub Desktop 顶部显示的 Repository 路径没有多套一层同名文件夹 |
 | `wrangler.toml` 错误 | 替换 ID 时删了引号/多了空格，或只替换了一处 | 用记事本撤销重做，确保两处 `id = "真实的32位ID"` 完整 |
 | Cloudflare 仓库列表里找不到 GitHub 仓库 | GitHub App 没有给该仓库权限 | 在 Cloudflare 连接 GitHub 的页面重新授权，或到 GitHub → Settings → Applications → Cloudflare Pages → Repository access 加上 `dota1bp` |
 | 不小心把 `.dev.vars` 提交了 | `.gitignore` 缺失或被绕过 | 立即到 DeepSeek 后台撤销/重置 `LLM_API_KEY`；再把文件从仓库删除并重新提交。不要把密钥留在 GitHub 历史里 |
