@@ -1,4 +1,6 @@
-// Generates the bundled, ORIGINAL background music for 遗产征召:
+// WARNING: running this script OVERWRITES public/audio/legacy-draft-theme.mp3.
+// Back up any custom / licensed track stored there before regenerating.
+// Generates the original background music for 遗产征召:
 //   public/audio/legacy-draft-theme.mp3
 // It is an algorithmic dark-fantasy loop composed for this project (D minor, 88 BPM,
 // 24 bars ≈ 65.45 s). It is NOT a copy, rip, or arrangement of any Warcraft / DotA / commercial track.

@@ -607,7 +607,7 @@ function screenHome() {
         </div>
       </details>
     </main>
-    <footer class="home-footer"><p>非官方粉丝作品 · 仅供娱乐</p><p>英雄头像与名称版权归原权利人所有</p><p>BGM 可在右上角开关 · 默认原创合成曲</p></footer>
+    <footer class="home-footer"><p>非官方粉丝作品 · 仅供娱乐</p><p>英雄头像与名称版权归原权利人所有</p><p>BGM 可在右上角开关</p></footer>
   </div>`;
 }
 
